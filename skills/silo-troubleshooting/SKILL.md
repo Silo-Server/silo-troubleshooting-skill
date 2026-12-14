@@ -1,6 +1,6 @@
 ---
 name: silo-troubleshooting
-description: Diagnose and safely fix a self-hosted Silo media server (Docker Compose, Unraid, or plain Docker). Use when the user's Silo server will not start, is unhealthy, fails to scan or match media, has search or Meilisearch problems, will not play or transcode, cannot be reached remotely, has plugin or GPU problems, or needs an upgrade or rollback. Also use to draft an accurate Silo bug report or feature request. Not for developing Silo itself.
+description: Diagnose and safely fix a self-hosted Silo media server (Docker Compose, Unraid, plain Docker, native Linux / systemd, or Synology DSM .spk). Use when the user's Silo server will not start, is unhealthy, fails to scan or match media, has search or Meilisearch problems, will not play or transcode, cannot be reached remotely, has plugin or GPU problems, or needs an upgrade or rollback. Also use to draft an accurate Silo bug report or feature request. Not for developing Silo itself.
 ---
 
 # Silo troubleshooting
@@ -19,10 +19,10 @@ and protect their data above everything else.
    `docker stats` without `--no-stream`, `top`); ask the user to run those in
    their own terminal.
 2. **Backup gate before any change.** Before the first command that changes
-   anything (restarting a container, editing `.env` or Compose files, changing
-   settings, running migrations, touching the database), ask whether they have
-   a backup from today that they have checked, covering the database, the
-   `SECRET_KEY`, and their deployment configuration. If not, tell them to make
+   anything (restarting a container or service, editing `.env` or Compose files,
+   changing settings, running migrations, touching the database), ask whether
+   they have a backup from today that they have checked, covering the database,
+   the `SECRET_KEY`, and their deployment configuration. If not, tell them to make
    one with the tools they already use and wait. Do not write backup or
    restore commands for them; setups differ too much. Only skip this if the
    user explicitly declines after you explain the risk. Writing report notes
@@ -42,6 +42,7 @@ and protect their data above everything else.
    `SECRET_KEY`, passwords, `DATABASE_URL`, `MEILI_MASTER_KEY`, API keys, or
    tokens. Never ask the user to paste one into the chat. Do not run
    `cat .env`, `docker compose config`, `docker inspect` without `--format`,
+   `systemctl show` without `-p` (or `-p Environment`), `cat /proc/<pid>/environ`,
    `env` or `printenv` (on the host or inside a container), or read Unraid's
    container templates (`/boot/config/plugins/dockerMan/templates-user/*.xml`, which
    store every variable in plain text). Safe checks:
@@ -79,11 +80,13 @@ and protect their data above everything else.
 Ask, or detect from the shell, and record the answers:
 
 - How Silo runs: Docker Compose from the Silo repository, Unraid templates,
-  plain `docker run`, Kubernetes, or something else. If Silo runs on another
-  machine, ask the user to open a shell there (for example over SSH) rather
-  than handing you credentials.
-- Where: the directory with `docker-compose.yml` and `.env`, or the container
-  names (`docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}'`).
+  plain `docker run`, a native Linux binary / `systemd` service, a Synology DSM
+  `.spk` package (`/var/packages/silo`), Kubernetes, or something else. If Silo
+  runs on another machine, ask the user to open a shell there (for example over
+  SSH) rather than handing you credentials.
+- Where: the directory with `docker-compose.yml` and `.env`, the container
+  names (`docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}'`), the
+  `systemd` unit and `.env` path, or `/var/packages/silo` on Synology DSM.
 - Silo version: the build shown in the admin sidebar. `docker compose images
   silo` only shows the tag, which is often just `latest`.
 - Single server or separate `proxy`/`transcode` nodes; GPU type if any.
@@ -94,26 +97,34 @@ Ask, or detect from the shell, and record the answers:
 
 Command conventions used in the references:
 
-| Setup | Run inside Silo | Silo logs | Database shell |
+| Setup | Run inside / on host | Silo logs | Database shell |
 |---|---|---|---|
 | Docker Compose (run from the Compose directory) | `docker compose exec silo <cmd>` | `docker compose logs silo` | `docker compose exec postgres psql -U silo -d silo` |
 | Unraid / plain Docker | `docker exec <silo-container> <cmd>` | `docker logs <silo-container>` | `docker exec -i Silo-PostgreSQL psql -U silo -d silo -c '...'` |
+| Native Linux (`systemd`) | `<cmd>` on host | `journalctl -u silo --no-pager` | `psql -U silo -d silo` (add `-h <socket-dir>` for Unix sockets) |
+| Synology DSM native `.spk` | `<cmd>` on NAS | `tail -n 200 /var/packages/silo/var/logs/silo.log` | `/var/packages/silo/target/pgsql/usr/lib/postgresql/18/bin/psql -h /var/packages/silo/var/run -U silo -d silo` |
 
 Adjust user and database names if the user changed `POSTGRES_USER` or
-`POSTGRES_DB`. The Unraid templates name the containers `Silo` and
-`Silo-PostgreSQL`. Default host port is `8090`; Compose maps it to container
-port `8080`. FFmpeg in the Silo image is at `/usr/lib/jellyfin-ffmpeg/ffmpeg`
-and `/usr/lib/jellyfin-ffmpeg/ffprobe`, not on `PATH`.
+`POSTGRES_DB`. In the single-container omnibus Docker image, PostgreSQL runs
+inside the `silo` container (`docker compose exec silo psql -U silo -d silo`).
+The Unraid templates name the containers `Silo` and `Silo-PostgreSQL`. Default
+host port is `8090` (`8080` on a raw native binary when `PORT` is unset);
+Compose maps `8090` to container port `8080`. FFmpeg in current Silo images is
+at `/opt/silo-ffmpeg/bin/ffmpeg` and `/opt/silo-ffmpeg/bin/ffprobe`
+(`/usr/lib/jellyfin-ffmpeg/` on older images, and
+`/var/packages/silo/target/ffmpeg/bin/` on Synology DSM).
 
 ### 2. Take a snapshot
 
 Run the bundled read-only script from the Compose directory (or with
-`--container`). It never changes anything and masks secrets in logs:
+`--container` or `--native`). It never changes anything and masks secrets in
+logs:
 
 ```sh
 bash <skill-dir>/scripts/silo-snapshot.sh
 bash <skill-dir>/scripts/silo-snapshot.sh --container Silo --port 8090
-bash <skill-dir>/scripts/silo-snapshot.sh --since 24h   # widen the log summary window
+bash <skill-dir>/scripts/silo-snapshot.sh --native                  # systemd, host binary, or Synology DSM .spk
+bash <skill-dir>/scripts/silo-snapshot.sh --since 24h               # widen the log summary window
 ```
 
 `<skill-dir>` is the directory containing this `SKILL.md`. The script includes

@@ -145,8 +145,9 @@ and fixing their Silo server. Load it like this:
   evidence from your server for a bug (or your use case for a feature
   request), and has the draft reviewed before you post it
 
-It supports Docker Compose (the standard install), Unraid, and plain Docker.
-Kubernetes and other setups work too, but the agent has to adapt the commands.
+It supports Docker Compose (the standard install), Unraid, plain Docker, native
+Linux (`systemd`) deployments, and Synology DSM native `.spk` packages.
+Kubernetes and other setups work too, with the agent adapting the commands.
 
 ## Back up first
 
@@ -249,8 +250,9 @@ skills/silo-troubleshooting/
 You can run the snapshot script without an agent too:
 
 ```sh
-bash skills/silo-troubleshooting/scripts/silo-snapshot.sh              # from your Compose directory
+bash skills/silo-troubleshooting/scripts/silo-snapshot.sh              # from your Compose directory (or on Synology DSM)
 bash skills/silo-troubleshooting/scripts/silo-snapshot.sh --container Silo
+bash skills/silo-troubleshooting/scripts/silo-snapshot.sh --native     # native Linux / systemd / Synology DSM .spk
 ```
 
 ## Contributing

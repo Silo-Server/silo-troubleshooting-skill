@@ -5,9 +5,9 @@ or descriptions.
 
 ## Check in this order
 
-1. **Can the Silo container see the files?** Libraries store the path *inside
-   the container* (Docker default: `MEDIA_ROOT` on the host is mounted
-   read-only at `/mnt/media`). List the folder from inside the container:
+1. **Can Silo see the files?** In Docker, libraries store the path *inside the
+   container* (Compose default: `MEDIA_ROOT` on the host is mounted read-only
+   at `/mnt/media`). List the folder from inside the container:
 
    ```sh
    docker compose exec silo ls -la /mnt/media/Movies | head
@@ -17,12 +17,35 @@ or descriptions.
    permissions, not Silo. On Unraid the template maps `/mnt/user/data` to the
    same path inside the container.
 
-2. **Does the library point at that in-container path?** Compare the folder
-   shown in **Admin > Libraries** with the path you just listed. A host path
-   (`/srv/media/...`) in a library record will never resolve inside the
-   container. Existing installations must keep the in-container path their
-   library records already store; changing the mount target instead of the
-   library record strands every existing item.
+   - **Native Linux (`systemd`)**: libraries use the host path directly. Check
+     which account runs Silo (`systemctl show -p User,Group silo.service`) and
+     verify every parent directory has traverse (`x`) permission and the media
+     folders have read (`r`) permission for that user or group (`namei -l "/srv/media/Movies"`).
+   - **Synology DSM native `.spk`**: the package runs as DSM's unprivileged
+     **System internal user** named `silo` (never `root`). Libraries point at
+     the NAS volume path such as `/volume1/media/Movies` (or `/volume2/...`).
+     Check the share link and DSM ACLs:
+
+     ```sh
+     ls -la /var/packages/silo/shares
+     synoacltool -get "/volume1/media"
+     ```
+
+     If `user:silo:allow:r` is missing, tell the user to open **DSM > Control
+     Panel > Shared Folder**, select the shared folder (or `homes` for Synology
+     Drive personal folders), choose **Edit > Permissions**, switch the
+     dropdown from *Local users* to **System internal user**, and tick **Read
+     only** for **`silo`** (ensuring subfolders under `homes/<user>/Drive/...`
+     also allow traverse/read). Never tell them to run `chmod -R 777` on a DSM
+     shared folder; that breaks Synology ACL inheritance.
+
+2. **Does the library point at the path Silo sees?** Compare the folder shown
+   in **Admin > Libraries** with the path you just listed. In Docker, a host
+   path (`/srv/media/...`) in a library record will never resolve inside the
+   container; on native Linux or Synology DSM, a container path (`/mnt/media`)
+   will not exist unless mounted there. Existing installations must keep the
+   path their library records already store; changing the mount target instead
+   of the library record strands every existing item.
 
 3. **Is the file named in a way Silo understands?** Silo's naming guide covers
    movie and series layouts, provider-ID tags such as `{tmdb-603}`,

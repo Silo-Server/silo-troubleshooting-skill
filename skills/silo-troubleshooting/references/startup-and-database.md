@@ -1,6 +1,6 @@
 # Startup failures, database, Redis, and storage
 
-Use this when the Silo container exits, restarts in a loop, stays
+Use this when the Silo container or service exits, restarts in a loop, stays
 `unhealthy`, or `/api/v1/ready` fails.
 
 ## First look
@@ -14,9 +14,16 @@ docker compose logs --tail 50 redis
 
 Plain Docker or Unraid: `docker ps -a`, then `docker logs --tail 200 <silo-container>`.
 
-Never run `logs -f` (follow) from the agent's shell; it never returns. Use
-`--since 5m` and repeat, or ask the user to run
-`docker compose logs -f silo` in their own terminal.
+Native Linux (`systemd`): `systemctl status silo --no-pager`, then
+`journalctl -u silo -n 200 --no-pager`.
+
+Synology DSM native `.spk`: `synopkg status silo`, then
+`tail -n 200 /var/packages/silo/var/logs/silo.log` and
+`tail -n 80 /var/packages/silo/var/logs/postgresql.log`.
+
+Never run `logs -f` or `journalctl -f` (follow) from the agent's shell; it
+never returns. Use `--since 5m` (`--since -5m` with `journalctl`) and repeat,
+or ask the user to run the follow command in their own terminal.
 
 Read from the **first** error, not the last. A restart loop repeats the same
 failure; find the line with a fatal message.
@@ -26,13 +33,13 @@ failure; find the line with a fatal message.
 | Message (after the timestamp) | Meaning | Safe fix |
 |---|---|---|
 | Compose: `required variable SECRET_KEY is missing a value` or `required variable MEDIA_ROOT is missing a value` | `.env` lacks the variable, or Compose is run from the wrong directory | Run from the directory with `.env`. New install: add the value. Existing install: put back the original `SECRET_KEY` from the user's records. |
-| `Bind for 0.0.0.0:8096 failed: port is already allocated` (or 8090, 13378) | Another program (often Jellyfin) uses the port | Stop the other program, or change `PORT`/`JF_PORT`/`ABS_PORT` in `.env`. |
-| `bootstrap: DATABASE_URL is required (set in .env or environment)` | No database URL (Unraid, custom Compose) | Set it. Compose sets it for the bundled database. |
+| `Bind for 0.0.0.0:8096 failed: port is already allocated` (or 8090, 13378) | Another program (often Jellyfin) uses the port | Stop the other program, or change `PORT`/`JF_PORT`/`ABS_PORT` in `.env` (or disable `SILO_JELLYFIN_ENABLED`/`SILO_AUDIOBOOKSHELF_ENABLED`). |
+| `bootstrap: DATABASE_URL is required (set in .env or environment)` | No database URL (Unraid, custom Compose, native binary) | Set it. Compose sets it for the bundled database. |
 | `bootstrap: SECRET_KEY is required (>=32 chars); generate one with: openssl rand -base64 48` | Key missing or shorter than 32 characters | New install: generate one. **Existing install: restore the original key. Never generate a new one.** |
 | `loading settings: decrypt setting "...": secret: authenticate ciphertext: ...` | `SECRET_KEY` does not match this database (key changed, or a database backup restored with a different key) | Put back the key this database was created with. Never delete or rename the setting rows. |
-| `database pool: ...` | Wrong host, password, or database name; PostgreSQL not ready | See "Check the database URL safely" below, then the PostgreSQL logs. |
+| `database pool: ...` | Wrong host, socket path, password, or database name; PostgreSQL not ready | See "Check the database URL safely" and "Unix-socket PostgreSQL" below, then the PostgreSQL logs. |
 | `failed to run migrations: ...` | A migration failed or timed out | See "Migration failures". Do not keep restarting. |
-| `log stream hub start: ...` (often `connection refused`) | Redis is unreachable | Check `REDIS_URL` and that Redis runs. Needed in every mode. |
+| `log stream hub start: ...` (often `connection refused`) | Redis is unreachable while `REDIS_URL` or `ENABLE_REDIS=true` is set | Check `REDIS_URL` and that Redis runs, or set `ENABLE_REDIS=false` on a single-server install that does not use Redis. |
 | `redis is required for this mode` | `REDIS_URL` missing or malformed on a proxy/transcode node | Fix `REDIS_URL`. |
 | `invalid SILO_TRUSTED_PROXIES: ...` | Malformed CIDR list in the environment | Fix or remove the variable. |
 | `preload enabled plugins: ...` | An enabled plugin could not be loaded | See `plugins.md`. |
@@ -53,11 +60,13 @@ password masked:
 docker compose exec -T silo sh -c 'echo "$DATABASE_URL" | sed -E "s#://([^:@/]+):[^@]*@#://\1:[REDACTED]@#"'
 # Unraid / plain Docker (container must be running):
 docker exec Silo sh -c 'echo "$DATABASE_URL" | sed -E "s#://([^:@/]+):[^@]*@#://\1:[REDACTED]@#"'
+# Native Linux / Synology DSM (from the .env file, without sourcing it or reading /proc/<pid>/environ):
+grep -E '^[[:space:]]*DATABASE_URL=' /var/packages/silo/var/.env | tail -n 1 | sed -E 's#://([^:@/]+):[^@]*@#://\1:[REDACTED]@#; s#([?&]password=)[^&[:space:]]+#\1[REDACTED]#'
 ```
 
 If the container will not stay up, have the user open the setting themselves
-(the Compose file or the Unraid template) and check the host, port, and
-database name without pasting the password.
+(the Compose file, `.env`, or the Unraid template) and check the host, port,
+socket path, and database name without pasting the password.
 
 Common mistakes:
 
@@ -65,7 +74,44 @@ Common mistakes:
   name. Use the server's LAN IP, not `postgres`.
 - A password with `@`, `:`, `/`, `#`, or `%` must be percent-encoded in the URL.
 - The bundled Compose stack hard-codes its own `DATABASE_URL`. Setting one in
-  `.env` does not replace it.
+  `.env` does not replace it on the advanced stack.
+
+### Unix-socket PostgreSQL (native Linux and Synology DSM)
+
+Native Linux and Synology DSM `.spk` deployments often connect to PostgreSQL
+over a local Unix domain socket instead of TCP port `5432` (on Synology DSM,
+TCP `5432` is already used by DSM's own internal PostgreSQL, so the package's
+PostgreSQL sets `listen_addresses = ''` and binds to a `0700` socket directory
+at `/var/packages/silo/var/run`):
+
+```text
+DATABASE_URL=postgres://silo@/silo?host=/var/packages/silo/var/run&sslmode=disable
+# or on standard Linux packages:
+DATABASE_URL=postgres://silo@/silo?host=/run/postgresql
+```
+
+Check the socket and cluster without changing anything:
+
+```sh
+ls -ld /run/postgresql /var/packages/silo/var/run 2>/dev/null
+ls -l /run/postgresql/.s.PGSQL.* /var/packages/silo/var/run/.s.PGSQL.* 2>/dev/null
+pg_isready -h /run/postgresql -U silo
+# Synology DSM bundled PostgreSQL 18:
+LD_LIBRARY_PATH=/var/packages/silo/target/pgsql/usr/lib/postgresql/18/lib:/var/packages/silo/target/runtime/lib \
+  /var/packages/silo/target/pgsql/usr/lib/postgresql/18/bin/pg_isready -h /var/packages/silo/var/run -U silo
+```
+
+- `dial unix .../.s.PGSQL.5432: connect: no such file or directory`: PostgreSQL
+  is stopped, still starting recovery, or listening in a different
+  `unix_socket_directories` path. Check `postgresql.log` (on DSM:
+  `/var/packages/silo/var/logs/postgresql.log`) for a stale `postmaster.pid`,
+  full volume, or shared-memory error.
+- `dial unix .../.s.PGSQL.5432: connect: permission denied`: the account running
+  Silo (`systemctl show -p User silo`, or DSM's `silo` package user) cannot
+  traverse the `0700` socket directory, or `pg_hba.conf` `local` peer/trust
+  rules reject that OS user. Do not `chmod 0777` a private package socket
+  directory; make sure Silo and its private PostgreSQL run under the expected
+  service account.
 
 ## Health and readiness
 
@@ -114,6 +160,9 @@ docker compose exec postgres psql -U silo -d silo -c "select pg_size_pretty(pg_d
 ```
 
 Unraid: `docker exec -i Silo-PostgreSQL psql -U silo -d silo -c "..."`.
+Single-container omnibus image: `docker compose exec silo psql -U silo -d silo -c "..."`.
+Unix-socket native / Synology DSM: pass `-h <socket-dir>` to `psql` (on DSM,
+use `/var/packages/silo/target/pgsql/usr/lib/postgresql/18/bin/psql -h /var/packages/silo/var/run -U silo -d silo`).
 
 Limit queries to counts, sizes, and status. Do not select rows from tables
 that hold people's data (`users`, sessions, API keys, settings). Any statement
