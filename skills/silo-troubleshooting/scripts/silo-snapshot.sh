@@ -102,7 +102,7 @@ pg_is_remote_in_env() {
   if [ -n "$(pg_socket_from_env "$f")" ]; then return 1; fi
   case "$raw" in
     postgres://*|postgresql://*)
-      host="$(printf '%s\n' "$raw" | sed -E 's#^postgres(ql)?://##; s#/.*##; s#^.*@##')"
+      host="$(printf '%s\n' "$raw" | sed -E 's#^postgres(ql)?://##; s#[/?].*##; s#^.*@##')"
       case "$host" in
         \[*\]:*) host="${host%%]:*}]";;
         \[*\]) ;;
