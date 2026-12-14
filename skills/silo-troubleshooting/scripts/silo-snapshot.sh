@@ -57,6 +57,8 @@ if [ -n "$container" ] && [ "$native" = true ]; then
   exit 2
 fi
 
+service="${service%.service}"
+
 section() { printf '\n===== %s =====\n' "$1"; }
 
 # Mask credentials that can appear in log lines. Silo already redacts known
@@ -77,16 +79,43 @@ env_value() {
   grep -E "^[[:space:]]*$1=" "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
 }
 
-# Extract only a local Unix-socket directory (?host=/... or &host=/...) from
-# DATABASE_URL in an env file, never echoing credentials or remote hostnames.
+# Extract only a local Unix-socket directory (?host=/... or keyword host=/...)
+# from DATABASE_URL in an env file, never echoing credentials or remote hosts.
 pg_socket_from_env() {
   local f="$1" raw sock
   if [ -z "$f" ] || [ ! -r "$f" ]; then return 0; fi
   raw="$(grep -E '^[[:space:]]*DATABASE_URL=' "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')"
   [ -n "$raw" ] || return 0
-  sock="$(printf '%s\n' "$raw" | sed -nE 's/.*[?&]host=([^&[:space:]]+).*/\1/p' | sed -E 's#%2[Ff]#/#g')"
+  sock="$(printf '%s\n' "$raw" | sed -nE 's/.*([?&]|[[:space:]]|^)host=([^&[:space:]'\''"]+).*/\2/p' | sed -E 's#%2[Ff]#/#g')"
   case "$sock" in
     /*) printf '%s\n' "$sock" ;;
+  esac
+}
+
+# Return 0 when DATABASE_URL explicitly targets a remote TCP host (neither a
+# local Unix socket nor localhost / 127.0.0.1 / ::1), without printing the host.
+pg_is_remote_in_env() {
+  local f="$1" raw host
+  if [ -z "$f" ] || [ ! -r "$f" ]; then return 1; fi
+  raw="$(grep -E '^[[:space:]]*DATABASE_URL=' "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')"
+  [ -n "$raw" ] || return 1
+  if [ -n "$(pg_socket_from_env "$f")" ]; then return 1; fi
+  case "$raw" in
+    postgres://*|postgresql://*)
+      host="$(printf '%s\n' "$raw" | sed -E 's#^postgres(ql)?://##; s#/.*##; s#^.*@##')"
+      case "$host" in
+        \[*\]:*) host="${host%%]:*}]";;
+        \[*\]) ;;
+        *:*) host="${host%%:*}" ;;
+      esac
+      ;;
+    *)
+      host="$(printf '%s\n' "$raw" | sed -nE 's/.*([[:space:]]|^)host=([^[:space:]'\''"]+).*/\2/p')"
+      ;;
+  esac
+  case "$host" in
+    ""|/*|localhost|127.*|"[::1]"|"::1") return 1 ;;
+    *) return 0 ;;
   esac
 }
 
@@ -96,6 +125,7 @@ pg_user_from_env() {
   raw="$(grep -E '^[[:space:]]*DATABASE_URL=' "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')"
   [ -n "$raw" ] || return 0
   usr="$(printf '%s\n' "$raw" | sed -nE 's#^postgres(ql)?://([^:@/?[:space:]]+)[:@].*#\2#p')"
+  [ -n "$usr" ] || usr="$(printf '%s\n' "$raw" | sed -nE 's/.*([[:space:]]|^)user=([^[:space:]'\''"]+).*/\2/p')"
   case "$usr" in
     [A-Za-z0-9_.-]*) printf '%s\n' "$usr" ;;
   esac
@@ -109,8 +139,10 @@ if [ -d "$dsm_root" ] && { [ -f "$dsm_root/INFO" ] || [ -x "$dsm_root/target/bin
 fi
 
 has_native_hint() {
+  local unit="${service:-silo}"
+  unit="${unit%.service}"
   [ "$dsm" = true ] && return 0
-  have systemctl && systemctl cat "${service:-silo}.service" >/dev/null 2>&1 && return 0
+  have systemctl && systemctl cat "${unit}.service" >/dev/null 2>&1 && return 0
   have pgrep && pgrep -x silo >/dev/null 2>&1 && return 0
   return 1
 }
@@ -287,10 +319,9 @@ else
   elif [ "$dsm" = false ]; then
     echo "systemd unit ${service}.service: not found"
   fi
-  # Show process arguments (redacted), never /proc/<pid>/environ.
-  ps -eo pid,user,pcpu,pmem,etime,comm,args 2>/dev/null \
-    | awk 'NR==1 || $6 ~ /^silo(\.bin)?$/ || $7 ~ /(^|\/)silo(\.bin)?$/' \
-    | redact
+  # Omit command-line arguments so space-separated flags cannot expose secrets.
+  ps -eo pid,user,pcpu,pmem,etime,comm 2>/dev/null \
+    | awk 'NR==1 || $6 ~ /^silo(\.bin)?$/'
 fi
 
 section "Non-secret settings from .env"
@@ -342,8 +373,12 @@ elif [ "$mode" = docker ]; then
   fi
   echo "Redis: check it with: docker exec <redis-container> redis-cli ping"
 else
-  [ -n "$pg_socket" ] || pg_socket="$(pg_socket_from_env "$env_file")"
-  if [ -z "$pg_socket" ]; then
+  remote_pg=false
+  if [ -z "$pg_socket" ] && pg_is_remote_in_env "$env_file"; then
+    remote_pg=true
+  fi
+  [ -n "$pg_socket" ] || [ "$remote_pg" = true ] || pg_socket="$(pg_socket_from_env "$env_file")"
+  if [ -z "$pg_socket" ] && [ "$remote_pg" = false ]; then
     for sock_dir in "$dsm_root/var/run" /run/postgresql /var/run/postgresql /tmp; do
       if [ -e "$sock_dir/.s.PGSQL.5432" ]; then
         pg_socket="$sock_dir"
@@ -364,7 +399,9 @@ else
       if [ -x "$candidate" ]; then pg_isready_bin="$candidate"; break; fi
     done
   fi
-  if [ -n "$pg_socket" ]; then
+  if [ "$remote_pg" = true ]; then
+    echo "PostgreSQL: DATABASE_URL targets a remote host (skipping local socket probe; check /api/v1/ready and the database host)"
+  elif [ -n "$pg_socket" ]; then
     echo "PostgreSQL Unix-socket directory: $pg_socket"
     if [ -d "$pg_socket" ]; then
       ls -ld "$pg_socket" 2>&1
@@ -391,8 +428,10 @@ else
       echo "  pg_isready not found on host"
     fi
   elif [ -n "$pg_isready_bin" ]; then
-    printf 'PostgreSQL (default TCP/local): '
-    "$pg_isready_bin" 2>&1
+    pg_user="$(pg_user_from_env "$env_file")"
+    [ -n "$pg_user" ] || pg_user="silo"
+    printf 'PostgreSQL (localhost TCP): '
+    "$pg_isready_bin" -h 127.0.0.1 -U "$pg_user" 2>&1
   else
     echo "pg_isready not installed and no local PostgreSQL Unix socket detected"
   fi

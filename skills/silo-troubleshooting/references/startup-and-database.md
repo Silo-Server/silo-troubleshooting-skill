@@ -60,8 +60,9 @@ password masked:
 docker compose exec -T silo sh -c 'echo "$DATABASE_URL" | sed -E "s#://([^:@/]+):[^@]*@#://\1:[REDACTED]@#"'
 # Unraid / plain Docker (container must be running):
 docker exec Silo sh -c 'echo "$DATABASE_URL" | sed -E "s#://([^:@/]+):[^@]*@#://\1:[REDACTED]@#"'
-# Native Linux / Synology DSM (from the .env file, without sourcing it or reading /proc/<pid>/environ):
-grep -E '^[[:space:]]*DATABASE_URL=' /var/packages/silo/var/.env | tail -n 1 | sed -E 's#://([^:@/]+):[^@]*@#://\1:[REDACTED]@#; s#([?&]password=)[^&[:space:]]+#\1[REDACTED]#'
+# Native Linux / Synology DSM (from the .env file, without sourcing it or reading /proc/<pid>/environ; masks URI, query, and keyword=value passwords):
+grep -E '^[[:space:]]*DATABASE_URL=' /var/packages/silo/var/.env | tail -n 1 \
+  | sed -E "s#://([^:@/]+):[^@]*@#://\1:[REDACTED]@#g; s#([?&]password=)[^&[:space:]\"']+#\1[REDACTED]#Ig; s#((^|[[:space:]\"'])password=)('[^']*'|\"[^\"]*\"|[^[:space:]\"']+)#\1[REDACTED]#Ig"
 ```
 
 If the container will not stay up, have the user open the setting themselves
