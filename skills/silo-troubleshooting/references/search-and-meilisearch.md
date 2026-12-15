@@ -78,9 +78,11 @@ printing the values. These override the key Silo sends. The bundled
 engine keeps its own master key. After an approved change, recreate the
 container to apply its environment and check search again.
 
-**Separate Meilisearch container.** The steps below use advanced Compose.
-For plain Docker or Unraid, replace the container names and URL in these
-commands with the ones used by the installation. Run them from the host.
+### Separate containers on plain Docker or Unraid
+
+Run these commands from the host. Replace `meilisearch` and `silo` with
+the actual container names from `docker ps -a` and use the URL configured
+in Silo.
 
 ```sh
 docker logs --since 30m meilisearch 2>&1 | grep -E 'WARN|ERROR' | tail -n 20
@@ -92,6 +94,11 @@ Use the container name as the hostname only on a network that resolves it.
 On Unraid's default bridge, use the private address configured in Silo.
 For the remaining checks, use `docker exec <container>` in place of
 `docker compose [--profile search] exec -T <service>`.
+
+### Advanced Compose
+
+Select the installation's Compose file. These commands use service names,
+so they also work when Compose prefixes the container names with a project.
 
 1. **Is Meilisearch running?**
 
