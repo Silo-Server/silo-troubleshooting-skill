@@ -69,10 +69,29 @@ For bundled Meilisearch, check that it is enabled and run
 On Unraid, use `docker exec <silo-container>` in place of
 `docker compose exec -T silo`. Expect `{"status":"available"}`. Check
 the Silo container logs for startup errors and the search status for
-the active provider. The image manages the bundled key.
+the active provider.
 
-The following steps use advanced Compose with a separate Meilisearch
-container. Run them with the installation's Compose file selected.
+**Bundled key overrides.** A healthy service can still reject requests.
+For HTTP 401 or 403, check whether the container sets
+`SILO_MEILISEARCH_API_KEY` or `SILO_MEILISEARCH_API_KEY_FILE` without
+printing the values. These override the key Silo sends. The bundled
+engine keeps its own master key. After an approved change, recreate the
+container to apply its environment and check search again.
+
+**Separate Meilisearch container.** The steps below use advanced Compose.
+For plain Docker or Unraid, replace the container names and URL in these
+commands with the ones used by the installation. Run them from the host.
+
+```sh
+docker logs --since 30m meilisearch 2>&1 | grep -E 'WARN|ERROR' | tail -n 20
+docker exec meilisearch curl -fsS -m 5 http://127.0.0.1:7700/health
+docker exec silo curl -fsS -m 5 http://meilisearch:7700/health
+```
+
+Use the container name as the hostname only on a network that resolves it.
+On Unraid's default bridge, use the private address configured in Silo.
+For the remaining checks, use `docker exec <container>` in place of
+`docker compose [--profile search] exec -T <service>`.
 
 1. **Is Meilisearch running?**
 
@@ -198,7 +217,7 @@ container. Run them with the installation's Compose file selected.
 | Search status | `Meilisearch index state is unavailable; using Postgres search` | Silo could not read its index state from PostgreSQL. | A database problem; see `startup-and-database.md`. |
 | Error text | `dial tcp ...: connect: connection refused`, `no such host` | Wrong URL, or Meilisearch is not running. | Steps 1 and 3 of "Check the connection". |
 | Error text | `context deadline exceeded`, `Client.Timeout exceeded` | Meilisearch answered too slowly (searches allow 800 ms by default). Common while a large build is running on a small machine. | Check Meilisearch CPU and memory with `docker stats --no-stream`. Raising **Query timeout** is a settings change and needs a restart. |
-| Error text | `meilisearch HTTP 401` / `meilisearch HTTP 403` | The API key is missing, wrong, or lacks a permission. | Step 4 of "Check the connection". |
+| Error text | `meilisearch HTTP 401` / `meilisearch HTTP 403` | The API key is missing, wrong, or lacks a permission. | See "Bundled key overrides" or step 4 of "Check the connection" for a separate container. |
 | Error text | `meilisearch task N failed: <reason>` | Meilisearch rejected an indexing step. | Read the reason; check disk space and Meilisearch's failed tasks. |
 | Task result | `Restart Silo before rebuilding the catalog search index` | Settings were saved but Silo has not restarted. | Restart Silo (a change; ask first). |
 | Task result | `Another catalog search index maintenance task is already running` | A build or sync is already running, possibly on another node. | Wait. |
