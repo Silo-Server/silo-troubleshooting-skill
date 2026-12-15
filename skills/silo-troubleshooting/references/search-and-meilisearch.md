@@ -4,8 +4,8 @@ Read this when search results are missing, stale, or slow, when the admin
 Search status shows a warning, or when the user runs the optional Meilisearch
 engine and wants to know whether it is connected and indexed.
 
-Upstream reference: the "Optional Meilisearch" section of the
-[Docker deployment guide](https://github.com/Silo-Server/silo-server/blob/main/docs/wiki/deployment/docker.md#optional-meilisearch).
+See the [bundled search settings](https://github.com/Silo-Server/silo-server/blob/main/docs/architecture/omnibus-image.md#search-settings)
+and [advanced Compose file](https://github.com/Silo-Server/silo-server/blob/main/docker-compose.advanced.yml).
 
 ## How it fits together
 
@@ -13,17 +13,17 @@ Upstream reference: the "Optional Meilisearch" section of the
   Meilisearch is an optional replacement. If the configured provider is
   `postgres`, Meilisearch plays no part; debug search as a library or
   metadata problem instead (`libraries-and-scanning.md`).
-- The search settings live in the database, not in `.env`: **Admin >
-  Settings > Library & Metadata > Search** (engine, URL, API key, and advanced
-  options). Every one of them takes effect only after a Silo restart.
-- The Compose file from the Silo repository defines a `meilisearch` service
-  under the `search` profile. It needs `MEILI_MASTER_KEY` in `.env`, stores its
-  data in `${SILO_DATA_ROOT:-/opt/silo}/meilisearch`, and by default publishes
-  port 7700 on `127.0.0.1` only. From inside the Silo container its address is
+- The standard Docker image and Unraid template include Meilisearch.
+  `ENABLE_MEILISEARCH=true` starts it inside the Silo container at
+  `http://127.0.0.1:7700` by default. The image manages the version and stores
+  data under `/config/meilisearch`. Check for environment overrides before
+  changing **Admin > Settings > Library & Metadata > Search**.
+- The advanced Compose file defines a separate `meilisearch` service under
+  the `search` profile. It pins the image unless `MEILISEARCH_IMAGE` overrides
+  it. It needs `MEILI_MASTER_KEY`, stores data in
+  `${SILO_DATA_ROOT:-/opt/silo}/meilisearch`, and publishes port 7700 on
+  `127.0.0.1` by default. From inside Silo its address is
   `http://meilisearch:7700`.
-- Unraid templates and plain Docker installs do not include Meilisearch. The
-  user runs it as a separate container, and the URL set in Silo must be
-  reachable from inside the Silo container.
 - A hidden background task, `sync_catalog_search_index` ("Sync Catalog Search
   Index"), runs at startup and every minute. It builds the index when it is
   missing or out of date, then applies catalog changes from a queue of change
@@ -64,9 +64,15 @@ curl -fsS -H "Authorization: Bearer $(cat ~/.silo-key)" http://localhost:8090/ap
 
 ## Check the connection
 
-Work through these in order and stop at the first one that fails. The
-examples use Compose; for plain Docker or Unraid, use `docker exec
-<container>` with the Meilisearch and Silo container names.
+For bundled Meilisearch, check that it is enabled and run
+`docker compose exec -T silo curl -fsS -m 5 http://127.0.0.1:7700/health`.
+On Unraid, use `docker exec <silo-container>` in place of
+`docker compose exec -T silo`. Expect `{"status":"available"}`. Check
+the Silo container logs for startup errors and the search status for
+the active provider. The image manages the bundled key.
+
+The following steps use advanced Compose with a separate Meilisearch
+container. Run them with the installation's Compose file selected.
 
 1. **Is Meilisearch running?**
 
@@ -98,12 +104,9 @@ examples use Compose; for plain Docker or Unraid, use `docker exec
    docker compose exec -T silo curl -sS -m 5 http://meilisearch:7700/health
    ```
 
-   `localhost` or `127.0.0.1` in that URL is the most common mistake: inside
-   the Silo container it points at Silo itself. The settings field shows
-   `http://localhost:7700` as a placeholder, which only works when Silo is not
-   in a container. For Compose use `http://meilisearch:7700`; for separate
-   containers use the Meilisearch container's name on a shared Docker network,
-   or the host's LAN address and published port.
+   Loopback addresses reach only services in the Silo container. Use
+   `http://meilisearch:7700` for the advanced Compose service or the
+   appropriate private address for an external instance.
 
 4. **Is the API key right?** The **Test connection** button in the settings
    only calls `/health`, which Meilisearch answers without a key. **A wrong
@@ -164,9 +167,9 @@ examples use Compose; for plain Docker or Unraid, use `docker exec
    ```
 
 4. **What does Meilisearch say?** Its failed tasks carry the underlying
-   error (disk full, payload rejected, and so on). This runs inside the
-   Meilisearch container, so its own shell expands the key and it is never
-   printed:
+   error (disk full, payload rejected, and so on). For advanced Compose,
+   run these from the host. The shell inside the Meilisearch container
+   expands the key.
 
    ```sh
    docker compose --profile search exec -T meilisearch sh -c 'curl -sS -m 10 -H "Authorization: Bearer $MEILI_MASTER_KEY" "http://127.0.0.1:7700/tasks?statuses=failed&limit=5"'
@@ -181,8 +184,7 @@ examples use Compose; for plain Docker or Unraid, use `docker exec
 
 5. **Is there room?** A rebuild creates the new index next to the old one and
    deletes the old one only after the swap, so it briefly needs space for two
-   copies. Check the disk holding `${SILO_DATA_ROOT:-/opt/silo}/meilisearch`
-   with `df -h`.
+   copies. Check free space on the volume holding Meilisearch data with `df -h`.
 
 ## Messages and what they mean
 
@@ -204,14 +206,14 @@ examples use Compose; for plain Docker or Unraid, use `docker exec
 | Silo logs | `catalog search: meilisearch selected without URL; using postgres` | Meilisearch was selected with an empty URL. | Set the URL, save, restart. |
 | Silo logs | `catalog search: failed to initialize meilisearch provider; using postgres` | The URL is malformed, for example missing `http://`. | Fix the URL, save, restart. |
 | Silo logs | `catalog search: failed to remove superseded meilisearch indexes` | The new index is live, but an old copy could not be deleted. It only costs disk. | The next rebuild retries. |
-| Meilisearch logs | `Your database version (...) is incompatible with your current engine version (...)` | The Meilisearch image was upgraded (the default tag is `latest`) and cannot open data written by the old version. | See "Fixes" below. |
+| Meilisearch logs | `Your database version (...) is incompatible with your current engine version (...)` | The running engine cannot open the stored data. Check both versions in the error. | See "Fixes" below. |
 
 ## Fixes
 
 Each of these is a change: the backup gate and one-change-at-a-time rules in
 `SKILL.md` apply. Search settings changes all need a Silo restart.
 
-- **Start Meilisearch**: `docker compose --profile search up -d meilisearch`.
+- **Start the separate service in advanced Compose** with `docker compose --profile search up -d meilisearch`.
   To stop later commands from dropping it, the user can add
   `COMPOSE_PROFILES=search` to `.env`.
 - **Wrong URL or key**: the user corrects it in the Search settings, uses
@@ -222,16 +224,15 @@ Each of these is a change: the backup gate and one-change-at-a-time rules in
   keep working during the build. It loads Meilisearch and PostgreSQL, so
   suggest a quiet time. Use it after dropped events, or when the index looks
   wrong but the status is otherwise clean.
-- **Meilisearch will not start after an image update**: the index holds
-  nothing that is not also in PostgreSQL, so no library data is at risk.
-  Either pin the previous version (`MEILISEARCH_IMAGE=getmeili/meilisearch:vX.Y`
-  in `.env`, using the version from the error) and recreate the service, or
-  have the user move `${SILO_DATA_ROOT:-/opt/silo}/meilisearch` aside
-  themselves (safety rule 4) and start Meilisearch empty; Silo rebuilds the
-  index within a minute. Meilisearch's own upgrade options are in its
-  [update guide](https://www.meilisearch.com/docs/learn/update_and_migration/updating).
-  Suggest pinning a specific version afterwards so updates happen on
-  purpose.
+- **Meilisearch will not start after an update.** Confirm which version
+  wrote the data and which one is starting. Check the Silo release notes
+  for bundled Meilisearch or the resolved image tag for advanced Compose.
+  Back up the data before following the
+  [upgrade guide](https://www.meilisearch.com/docs/resources/migration/updating).
+  If the upgrade path calls for `MEILI_UPGRADE_DB=true`, pass it to the
+  container running Meilisearch for one startup. Verify the upgrade
+  completed before removing the flag. Check health and the active search
+  provider again. A rollback may require restoring the backup.
 - **Give up on Meilisearch for now**: setting **Search engine** back to
   **Built-in (Postgres)** and restarting is a valid, reversible choice. Say
   plainly that this turns Meilisearch off rather than fixing it.

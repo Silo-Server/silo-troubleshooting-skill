@@ -7,8 +7,8 @@ user asks for monitoring.
 
 Upstream references, for details this file leaves out:
 
-- [Monitoring](https://github.com/Silo-Server/silo-server/blob/main/docs/operations/monitoring.md)
-- [Profiling](https://github.com/Silo-Server/silo-server/blob/main/docs/operations/profiling.md)
+- [Monitoring](https://github.com/Silo-Server/silo-server/blob/main/docs/architecture/observability.md)
+- [Profiling](https://github.com/Silo-Server/silo-server/blob/main/docs/architecture/observability.md#profiling-and-resource-boundaries)
 
 ## What Silo offers
 
@@ -179,7 +179,7 @@ file already exists before writing one.
 ```yaml
 services:
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.13.7
     restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -202,13 +202,13 @@ curl -fsSL -o observability/silo.rules.yml https://raw.githubusercontent.com/Sil
 ```
 
 Edit `observability/prometheus.yml` before starting it. The example targets
-`silo-api:8080` and `silo-worker:8080`; the main port does not serve metrics.
+`silo-api:9091` and `silo-worker:8080`; the main port does not serve metrics.
 For a single-host install, keep one target, `silo:9091`, with labels
 `cluster: home` and `process_role: integrated`. Never add the profiler port.
 Check the file before starting Prometheus:
 
 ```sh
-docker run --rm --entrypoint promtool -v "$PWD/observability:/etc/prometheus:ro" prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+docker run --rm --entrypoint promtool -v "$PWD/observability:/etc/prometheus:ro" prom/prometheus:v3.13.7 check config /etc/prometheus/prometheus.yml
 docker compose up -d silo prometheus
 ```
 
