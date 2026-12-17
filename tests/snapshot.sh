@@ -5,7 +5,9 @@ script="$PWD/skills/silo-troubleshooting/scripts/silo-snapshot.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-mkdir -p bin dsm/var/logs dsm/var/run
+mkdir -p bin dsm/var/logs dsm/var/run dsm/target/ffmpeg/bin
+touch dsm/target/ffmpeg/bin/ffmpeg
+chmod +x dsm/target/ffmpeg/bin/ffmpeg
 touch dsm/INFO
 echo "$$" > dsm/var/run/silo.pid
 echo 'ERROR from-package' > dsm/var/logs/postgresql.log
@@ -24,9 +26,13 @@ case "${0##*/}" in
     case "$*" in
       'compose ps -a -q silo') [[ -e running ]] && echo container ;;
       'exec -u silo container pg_isready '*) echo 'rejecting connections'; exit 1 ;;
+      'exec Silo redis-cli ping'|'exec container redis-cli ping') echo NOAUTH; exit 1 ;;
       *SNAP_MEDIA=*) echo "${*%% sh -c*}" ;;
     esac ;;
-  pg_isready|curl|journalctl|redis-cli) echo "${0##*/} $*" ;;
+  pg_isready)
+    [[ -z "${PGHOSTADDR:-}${PGSERVICE:-}" ]] || echo inherited-target
+    echo "pg_isready $*" ;;
+  curl|journalctl|redis-cli) echo "${0##*/} $*" ;;
   ffmpeg) echo 'ffmpeg fixture' ;;
   synoacltool) exit 1 ;;
   systemctl) exit 0 ;;
@@ -46,12 +52,13 @@ check() {
   if [ "$found" = "$expected" ]; then echo "--- PASS: $*"; else echo "--- FAIL: $*"; failed=1; fi
 }
 snapshot() {
-  env -i PATH="$tmp/bin" SILO_DSM_PKG_ROOT="$tmp/dsm" /bin/bash "$script" "$@" >out 2>&1
+  env -i PATH="$tmp/bin" PGHOSTADDR=127.0.0.2 PGSERVICE=fixture SILO_DSM_PKG_ROOT="$tmp/dsm" /bin/bash "$script" "$@" >out 2>&1
 }
 printf 'PORT=18111\nMEDIA_CONTAINER_ROOT=/test-media\n' > .env
 snapshot --container Silo
 check contains 'localhost:18111/api/v1/health'
 check contains 'SNAP_MEDIA=/test-media'
+check contains 'NOAUTH means'
 check absent from-package
 touch compose.yaml
 snapshot || true
@@ -59,15 +66,19 @@ check contains 'No Compose service'
 touch running
 snapshot
 check contains 'rejecting connections'
+check contains 'NOAUTH means'
+check absent 'redis off or stopped'
 check absent from-package
 rm compose.yaml running
 
 snapshot
 check contains 'mode: native'
 check contains 'could not read ACLs'
+check contains 'DSM recorded PID:'
 check absent '(running)'
 check contains 'localhost:18095/api/v1/ready'
 check contains 'package-log'
+check contains 'target/ffmpeg/bin/ffmpeg'
 check contains 'from-package'
 check contains 'dsm/var/run -p 5432 -U silo'
 echo 'DATABASE_URL=postgres://app@localhost:5544/silo' > service.env
@@ -77,6 +88,7 @@ check contains 'journalctl -u other.service --no-pager'
 check absent 'DSM package ('
 check absent 'package-log'
 check contains 'pg_isready -h localhost -p 5544 -U app'
+check absent 'inherited-target'
 check absent 'redis-cli '
 
 echo 'DATABASE_URL=postgres:///silo?host=db.example' > service.env
@@ -100,6 +112,18 @@ check absent 'ffmpeg fixture'
 echo 'DATABASE_URL=host=localhost port=5546 user=app dbname=silo' > service.env
 snapshot --service other --env-file service.env
 check contains 'pg_isready -h localhost -p 5546 -U app'
+
+echo 'DATABASE_URL=host=localhost port = 5546 user=app' > service.env
+snapshot --service other --env-file service.env
+check absent 'pg_isready -h localhost -p 5432'
+
+rm dsm/var/logs/postgresql.log dsm/var/.env
+snapshot --native
+check absent 'pg_isready -h'
+touch dsm/var/.env
+snapshot --native
+check contains 'dsm/var/run -p 5432 -U silo'
+check contains 'PostgreSQL log unavailable'
 
 if snapshot --container Silo --native; then
   echo "--- FAIL: incompatible modes accepted"

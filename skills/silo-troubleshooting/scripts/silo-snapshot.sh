@@ -7,7 +7,7 @@
 # Usage:
 #   silo-snapshot.sh                      # Docker Compose (from folder with docker-compose.yml), or Synology DSM if installed
 #   silo-snapshot.sh --container Silo     # plain Docker / Unraid; give the Silo container name
-#   silo-snapshot.sh --native             # native Linux binary, systemd unit, or Synology DSM .spk package
+#   silo-snapshot.sh --native             # native Linux binary, systemd unit, or community Synology DSM package
 #   silo-snapshot.sh --service silo       # systemd unit name for native installs (implies --native; default: silo)
 #   silo-snapshot.sh --env-file PATH      # .env file for native installs (implies --native)
 #   silo-snapshot.sh --log-file PATH      # log file for native installs without journald (implies --native)
@@ -114,14 +114,17 @@ native_postgres() {
       IFS='&' read -r -a fields <<< "$query"
       ;;
     "")
-      if [ "$dsm" = true ] && [ -z "$(env_value DATABASE_URL_FILE)" ]; then
+      if [ "$dsm" = true ] && [ -r "$env_file" ] && [ -z "$(env_value DATABASE_URL_FILE)" ]; then
         host="$dsm_root/var/run"
       fi
       fields=("") ;;
     *)
       # Quoted or escaped keyword values require a full connection parser.
       [[ "$raw" != *[\'\"\\]* ]] || return 1
-      read -r -a fields <<< "$raw" ;;
+      read -r -a fields <<< "$raw"
+      for item in "${fields[@]+"${fields[@]}"}"; do
+        [[ "$item" == ?*=* ]] || return 1
+      done ;;
   esac
   for item in "${fields[@]+"${fields[@]}"}"; do
     case "$item" in
@@ -166,7 +169,9 @@ native_postgres() {
     return 0
   fi
   echo "PostgreSQL readiness from the current account:"
-  "$bin" -h "$host" -p "$db_port" -U "$user" -d postgres 2>&1 || true
+  # libpq can use the caller's address or service even with an explicit host.
+  (unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+   "$bin" -h "$host" -p "$db_port" -U "$user" -d postgres) 2>&1 || true
 }
 
 bundled_postgres() {
@@ -174,6 +179,15 @@ bundled_postgres() {
     docker exec -u silo "$cid" pg_isready -h /run/postgresql -U silo -d postgres </dev/null 2>&1
   else
     echo "No bundled PostgreSQL detected; check the database service and /api/v1/ready"
+  fi
+}
+
+bundled_redis() {
+  if [ -n "$cid" ] && docker exec "$cid" test -f /run/silo-omnibus/redis.enabled </dev/null 2>/dev/null; then
+    echo "Bundled Redis (NOAUTH means the service answered and requires authentication):"
+    docker exec "$cid" redis-cli ping </dev/null 2>&1
+  else
+    echo "No bundled Redis detected; check the configured service if enabled"
   fi
 }
 
@@ -358,11 +372,13 @@ else
     if [ ! -x "$dsm_root/var/run" ]; then
       echo "DSM run directory unavailable to this account; PID unknown"
     elif [ -r "$pid_file" ]; then
+      # The package starts Silo through a loader. The PID alone cannot
+      # establish process identity after a restart.
       dsm_pid="$(head -n 1 "$pid_file")"
-      if [[ "$dsm_pid" =~ ^[1-9][0-9]*$ ]] && [ "/proc/$dsm_pid/exe" -ef "$dsm_root/target/bin/silo" ]; then
-        echo "DSM silo.pid: $dsm_pid (running)"
+      if [[ "$dsm_pid" =~ ^[1-9][0-9]*$ ]]; then
+        echo "DSM recorded PID: $dsm_pid (verify with package status and health)"
       else
-        echo "DSM silo.pid: stale or process identity unavailable"
+        echo "DSM silo.pid empty or invalid"
       fi
     else
       echo "DSM silo.pid missing or unreadable"
@@ -412,10 +428,8 @@ if [ "$mode" = compose ]; then
   fi
   if [ -n "$(docker compose ps -q redis 2>/dev/null)" ]; then
     printf 'redis: '; docker compose exec -T redis redis-cli ping </dev/null 2>&1
-  elif [ -n "$cid" ] && docker exec "$cid" test -f /run/silo-omnibus/redis.enabled </dev/null 2>/dev/null; then
-    printf 'redis: '; docker exec "$cid" redis-cli ping </dev/null 2>&1 || echo "(bundled redis off or stopped)"
   else
-    echo "no running bundled redis service (external Redis, or it is stopped)"
+    bundled_redis
   fi
 elif [ "$mode" = docker ]; then
   if docker ps --format '{{.Names}}' | grep -qx 'Silo-PostgreSQL'; then
@@ -423,10 +437,11 @@ elif [ "$mode" = docker ]; then
   else
     bundled_postgres
   fi
-  echo "Redis: check it with: docker exec <redis-container> redis-cli ping"
+  bundled_redis
 else
   if ! native_postgres; then
     echo "PostgreSQL: remote or unknown target; check /api/v1/ready and the configured database"
+    [ -z "$pg_socket" ] || echo "Socket override skipped because the connection settings are ambiguous"
   fi
   case "$(env_value REDIS_URL)" in
     redis://127.0.0.1:6379)
@@ -525,6 +540,10 @@ else
   echo "ffmpeg:"
   # Report configured paths without running programs named in an env file.
   ff="$(env_value SILO_FFMPEG_PATH)"
+  if [ -z "$ff" ] && [ "$dsm" = true ]; then
+    ff="$dsm_root/target/ffmpeg/bin/ffmpeg"
+    echo "  package path: $ff"
+  fi
   if [ -n "$ff" ]; then
     if [ -f "$ff" ] && [ -x "$ff" ]; then
       echo "  configured path is executable by the current account"
@@ -588,10 +607,15 @@ fi
 section "Warnings and errors in the last $lines log lines (redacted)"
 silo_logs_tail "$lines" | grep -iE 'level=(warn|error)|"level":"(warn|error)"|fatal|panic|failed|unreachable|refus|denied|required|bootstrap:|database pool:|loading settings:|log stream hub' | redact | tail -n 80
 
-if [ "$dsm" = true ] && [ -f "$dsm_root/var/logs/postgresql.log" ] && [ -r "$dsm_root/var/logs/postgresql.log" ]; then
-  section "Bundled PostgreSQL warnings and errors ($dsm_root/var/logs/postgresql.log, redacted)"
-  pg_errors="$(tail -n 200 "$dsm_root/var/logs/postgresql.log" | grep -iE 'FATAL|ERROR|PANIC|could not|permission denied' | redact | tail -n 30)"
-  echo "${pg_errors:-(no errors in last 200 lines)}"
+if [ "$dsm" = true ]; then
+  pg_log="$dsm_root/var/logs/postgresql.log"
+  section "Bundled PostgreSQL warnings and errors ($pg_log, redacted)"
+  if [ -f "$pg_log" ] && pg_lines="$(tail -n 200 "$pg_log" 2>/dev/null)"; then
+    pg_errors="$(printf '%s\n' "$pg_lines" | grep -iE 'FATAL|ERROR|PANIC|could not|permission denied' | redact | tail -n 30)"
+    echo "${pg_errors:-(no errors in last 200 lines)}"
+  else
+    echo "PostgreSQL log unavailable to the current account"
+  fi
 fi
 
 section "Last 30 log lines (redacted)"

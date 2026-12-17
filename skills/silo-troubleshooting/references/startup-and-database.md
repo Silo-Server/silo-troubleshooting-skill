@@ -181,6 +181,10 @@ docker compose exec redis redis-cli ping    # separate service
 docker compose exec silo redis-cli ping     # bundled Redis when enabled
 ```
 
+Expect `PONG` on a service without authentication. A `NOAUTH` response
+means Redis answered and requires authentication. This is expected when
+the bundled service allows node access. Keep credentials private.
+
 Redis holds coordination and cache data, not the catalog. Restarting it does
 not lose library data, but it can briefly interrupt playback and live updates,
 so pick a quiet moment.

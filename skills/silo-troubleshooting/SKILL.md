@@ -1,6 +1,6 @@
 ---
 name: silo-troubleshooting
-description: Diagnose and safely fix a self-hosted Silo media server (Docker Compose, Unraid, plain Docker, native Linux / systemd, or Synology DSM .spk). Use when the user's Silo server will not start, is unhealthy, fails to scan or match media, has search or Meilisearch problems, will not play or transcode, cannot be reached remotely, has plugin or GPU problems, or needs an upgrade or rollback. Also use to draft an accurate Silo bug report or feature request. Not for developing Silo itself.
+description: Diagnose and safely fix a self-hosted Silo media server (Docker Compose, Unraid, plain Docker, native Linux / systemd, or the community Synology DSM package). Use when the user's Silo server will not start, is unhealthy, fails to scan or match media, has search or Meilisearch problems, will not play or transcode, cannot be reached remotely, has plugin or GPU problems, or needs an upgrade or rollback. Also use to draft an accurate Silo bug report or feature request. Not for developing Silo itself.
 ---
 
 # Silo troubleshooting
@@ -80,8 +80,8 @@ and protect their data above everything else.
 Ask, or detect from the shell, and record the answers:
 
 - How Silo runs: Docker Compose from the Silo repository, Unraid templates,
-  plain `docker run`, a native Linux binary / `systemd` service, a Synology DSM
-  `.spk` package (`/var/packages/silo`), Kubernetes, or something else. If Silo
+  plain `docker run`, a native Linux binary / `systemd` service, the community
+  Synology DSM `.spk` package (`/var/packages/silo`), Kubernetes, or something else. If Silo
   runs on another machine, ask the user to open a shell there (for example over
   SSH) rather than handing you credentials.
 - Where: the directory with `docker-compose.yml` and `.env`, the container
