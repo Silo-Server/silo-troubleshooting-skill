@@ -12,9 +12,9 @@
 #   silo-snapshot.sh --env-file PATH      # .env file for native installs (implies --native)
 #   silo-snapshot.sh --log-file PATH      # log file for native installs without journald (implies --native)
 #   silo-snapshot.sh --pg-socket DIR      # PostgreSQL Unix-socket directory for native installs (implies --native)
-#   silo-snapshot.sh --port 8090          # host port for the health checks (default: PORT from .env, else 8090)
+#   silo-snapshot.sh --port 8090          # host port for the health checks (default: PORT from .env, else 8080 native or 8090 Docker/DSM)
 #   silo-snapshot.sh --lines 300          # how many recent log lines to show errors from (default 400)
-#   silo-snapshot.sh --since 24h          # window for the message-frequency summary (default 6h)
+#   silo-snapshot.sh --since 24h          # Docker/journal summary window (default 6h; files use 5000 lines)
 #
 # On another machine, pipe it over SSH (the script reads nothing else from stdin):
 #   ssh user@host 'cd /path/to/compose/dir && bash -s -- --since 24h' < silo-snapshot.sh
@@ -58,6 +58,10 @@ if [ -n "$container" ] && [ "$native" = true ]; then
 fi
 
 service="${service%.service}"
+if [ -n "$pg_socket" ] && [[ "$pg_socket" != /* ]]; then
+  echo "--pg-socket needs an absolute directory" >&2
+  exit 2
+fi
 
 section() { printf '\n===== %s =====\n' "$1"; }
 
@@ -75,76 +79,123 @@ redact() {
 # Read one non-secret key from an env file without sourcing it.
 env_value() {
   local f="${2:-$env_file}"
-  [ -n "$f" ] && [ -r "$f" ] || return 0
-  grep -E "^[[:space:]]*$1=" "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  grep -E "^[[:space:]]*$1=" < "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//'
 }
 
-# Extract only a local Unix-socket directory (?host=/... or keyword host=/...)
-# from DATABASE_URL in an env file, never echoing credentials or remote hosts.
-pg_socket_from_env() {
-  local f="$1" raw sock
-  if [ -z "$f" ] || [ ! -r "$f" ]; then return 0; fi
-  raw="$(grep -E '^[[:space:]]*DATABASE_URL=' "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')"
-  [ -n "$raw" ] || return 0
-  sock="$(printf '%s\n' "$raw" | sed -nE 's/.*([?&]|[[:space:]]|^)host=([^&[:space:]'\''"]+).*/\2/p' | sed -E 's#%2[Ff]#/#g')"
-  case "$sock" in
-    /*) printf '%s\n' "$sock" ;;
-  esac
+valid_port() {
+  [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 > 0 && 10#$1 <= 65535 ))
 }
 
-# Return 0 when DATABASE_URL explicitly targets a remote TCP host (neither a
-# local Unix socket nor localhost / 127.0.0.1 / ::1), without printing the host.
-pg_is_remote_in_env() {
-  local f="$1" raw host
-  if [ -z "$f" ] || [ ! -r "$f" ]; then return 1; fi
-  raw="$(grep -E '^[[:space:]]*DATABASE_URL=' "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')"
-  [ -n "$raw" ] || return 1
-  if [ -n "$(pg_socket_from_env "$f")" ]; then return 1; fi
+# Only probe an unambiguous local target. Never pass the connection string
+# to a command or guess which of several installed clusters belongs to Silo.
+native_postgres() {
+  local raw authority query item host="" user=silo db_port=5432 bin pg_dir
+  local -a fields
+  local seen=" "
+  raw="$(env_value DATABASE_URL)"
   case "$raw" in
     postgres://*|postgresql://*)
-      host="$(printf '%s\n' "$raw" | sed -E 's#^postgres(ql)?://##; s#[/?].*##; s#^.*@##')"
-      case "$host" in
-        \[*\]:*) host="${host%%]:*}]";;
-        \[*\]) ;;
-        *:*) host="${host%%:*}" ;;
+      authority="${raw#*://}"
+      authority="${authority%%[/?]*}"
+      if [[ "$authority" == *@* ]]; then
+        user="${authority%@*}"
+        user="${user%%:*}"
+        authority="${authority##*@}"
+      fi
+      case "$authority" in
+        *,*) return 1 ;;
+        \[*\]) host="$authority" ;;
+        *:*) db_port="${authority##*:}"; host="${authority%:*}" ;;
+        *) host="$authority" ;;
       esac
+      query=""
+      [[ "$raw" == *\?* ]] && query="${raw#*\?}"
+      IFS='&' read -r -a fields <<< "$query"
       ;;
+    "")
+      if [ "$dsm" = true ] && [ -z "$(env_value DATABASE_URL_FILE)" ]; then
+        host="$dsm_root/var/run"
+      fi
+      fields=("") ;;
     *)
-      host="$(printf '%s\n' "$raw" | sed -nE 's/.*([[:space:]]|^)host=([^[:space:]'\''"]+).*/\2/p')"
-      ;;
+      # Quoted or escaped keyword values require a full connection parser.
+      [[ "$raw" != *[\'\"\\]* ]] || return 1
+      read -r -a fields <<< "$raw" ;;
   esac
+  for item in "${fields[@]+"${fields[@]}"}"; do
+    case "$item" in
+      host=*|port=*|user=*)
+        # Skip duplicate target keys instead of guessing precedence.
+        [[ "$seen" != *" ${item%%=*} "* ]] || return 1
+        seen+="${item%%=*} " ;;
+    esac
+    case "$item" in
+      host=*) host="${item#*=}" ;;
+      port=*) db_port="${item#*=}" ;;
+      user=*) user="${item#*=}" ;;
+      hostaddr=*|service=*|*%*=*) return 1 ;;
+    esac
+  done
+  host="${pg_socket:-$host}"
+  host="${host//%2[Ff]//}"
   case "$host" in
-    ""|/*|localhost|127.*|"[::1]"|"::1") return 1 ;;
-    *) return 0 ;;
+    /*) [[ "$host" != *[,%]* ]] || return 1 ;;
+    localhost|127.0.0.1|::1) ;;
+    '[::1]') host=::1 ;;
+    *) return 1 ;;
   esac
+  valid_port "$db_port" && [[ "$user" =~ ^[a-zA-Z0-9_.-]+$ ]] || return 1
+
+  if [[ "$host" == /* ]]; then
+    echo "PostgreSQL Unix-socket directory: $host"
+    if [ ! -d "$host" ] || [ ! -x "$host" ]; then
+      echo "  directory missing or inaccessible to the current account; readiness unknown"
+      return 0
+    fi
+    ls -ld "$host" 2>&1
+    ls -l "$host/.s.PGSQL.$db_port" 2>&1
+  fi
+  pg_dir="$dsm_root/target/pgsql/usr/lib/postgresql/18"
+  if [ "$dsm" = true ] && [ "$dsm_root" = /var/packages/silo ] && [ -x "$pg_dir/bin/pg_isready" ]; then
+    bin="$pg_dir/bin/pg_isready"
+  elif have pg_isready; then
+    bin=pg_isready
+  else
+    echo "pg_isready not installed; check /api/v1/ready"
+    return 0
+  fi
+  echo "PostgreSQL readiness from the current account:"
+  "$bin" -h "$host" -p "$db_port" -U "$user" -d postgres 2>&1 || true
 }
 
-pg_user_from_env() {
-  local f="$1" raw usr
-  if [ -z "$f" ] || [ ! -r "$f" ]; then return 0; fi
-  raw="$(grep -E '^[[:space:]]*DATABASE_URL=' "$f" | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed -E 's/^["'\'']//; s/["'\'']$//')"
-  [ -n "$raw" ] || return 0
-  usr="$(printf '%s\n' "$raw" | sed -nE 's#^postgres(ql)?://([^:@/?[:space:]]+)[:@].*#\2#p')"
-  [ -n "$usr" ] || usr="$(printf '%s\n' "$raw" | sed -nE 's/.*([[:space:]]|^)user=([^[:space:]'\''"]+).*/\2/p')"
-  case "$usr" in
-    [A-Za-z0-9_.-]*) printf '%s\n' "$usr" ;;
-  esac
+bundled_postgres() {
+  if [ -n "$cid" ] && docker exec "$cid" test -f /run/silo-omnibus/postgres.enabled </dev/null 2>/dev/null; then
+    docker exec -u silo "$cid" pg_isready -h /run/postgresql -U silo -d postgres </dev/null 2>&1
+  else
+    echo "No bundled PostgreSQL detected; check the database service and /api/v1/ready"
+  fi
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
 dsm=false
-if [ -d "$dsm_root" ] && { [ -f "$dsm_root/INFO" ] || [ -x "$dsm_root/target/bin/silo" ]; }; then
+if [ -z "$service" ] && [ -d "$dsm_root" ] && { [ -f "$dsm_root/INFO" ] || [ -x "$dsm_root/target/bin/silo" ]; }; then
   dsm=true
 fi
 
 has_native_hint() {
   local unit="${service:-silo}"
-  unit="${unit%.service}"
   [ "$dsm" = true ] && return 0
   have systemctl && systemctl cat "${unit}.service" >/dev/null 2>&1 && return 0
   have pgrep && pgrep -x silo >/dev/null 2>&1 && return 0
   return 1
+}
+
+has_compose_file() {
+  [ -n "${COMPOSE_FILE:-}" ] || [ -n "$(env_value COMPOSE_FILE .env)" ] ||
+    [ -f compose.yaml ] || [ -f compose.yml ] ||
+    [ -f docker-compose.yaml ] || [ -f docker-compose.yml ]
 }
 
 mode="compose"
@@ -157,10 +208,10 @@ elif [ -n "$container" ]; then
   fi
   mode="docker"
 elif ! have docker; then
-  if has_native_hint; then
+  if ! has_compose_file && has_native_hint; then
     mode="native"
   else
-    echo "docker is not installed or not on PATH, and no native Silo service or Synology DSM package was detected." >&2
+    echo "Docker is unavailable and the deployment could not be selected automatically." >&2
     echo "If Silo runs directly on this host, re-run with --native (and --env-file / --log-file / --service if custom)." >&2
     exit 1
   fi
@@ -168,7 +219,7 @@ else
   compose_out="$(docker compose ps -a -q silo 2>&1)"
   compose_rc=$?
   if [ "$compose_rc" -ne 0 ] || [ -z "$compose_out" ]; then
-    if [ ! -f docker-compose.yml ] && [ ! -f compose.yml ] && [ "$dsm" = true ]; then
+    if [ "$dsm" = true ] && ! has_compose_file; then
       mode="native"
     else
       if [ "$compose_rc" -ne 0 ]; then
@@ -184,19 +235,21 @@ else
   fi
 fi
 
-if [ "$mode" = compose ] && [ -z "$env_file" ] && [ -f .env ]; then
-  env_file=".env"
-elif [ "$mode" = native ]; then
+if [ "$mode" != native ]; then
+  dsm=false
+  [ ! -f .env ] || env_file=".env"
+else
   if [ -z "$env_file" ]; then
-    for candidate in .env "$dsm_root/var/.env" /etc/silo/silo.env /etc/default/silo; do
-      if [ -f "$candidate" ]; then
-        env_file="$candidate"
-        break
-      fi
-    done
+    if [ "$dsm" = true ]; then
+      env_file="$dsm_root/var/.env"
+    elif [ -z "$service" ] || [ "$service" = silo ]; then
+      for candidate in /etc/silo/silo.env /etc/default/silo; do
+        if [ -f "$candidate" ]; then env_file="$candidate"; break; fi
+      done
+    fi
   fi
   [ -n "$service" ] || service="silo"
-  if [ -z "$log_file" ] && [ -f "$dsm_root/var/logs/silo.log" ]; then
+  if [ "$dsm" = true ] && [ -z "$log_file" ]; then
     log_file="$dsm_root/var/logs/silo.log"
   fi
 fi
@@ -206,10 +259,8 @@ silo_exec() {
   # swallow the rest of the script from stdin.
   if [ "$mode" = compose ]; then
     docker compose exec -T silo "$@" </dev/null
-  elif [ "$mode" = docker ]; then
-    docker exec "$container" "$@" </dev/null
   else
-    "$@" </dev/null
+    docker exec "$container" "$@" </dev/null
   fi
 }
 
@@ -219,7 +270,7 @@ silo_logs_since() {
   elif [ "$mode" = docker ]; then
     docker logs --since "$since" "$container" 2>&1
   elif [ -n "$log_file" ]; then
-    if [ -r "$log_file" ]; then tail -n 5000 "$log_file" 2>&1; else echo "(cannot read $log_file; check permissions)"; fi
+    if [ -f "$log_file" ] && [ -r "$log_file" ]; then tail -n 5000 < "$log_file" 2>&1; else echo "(cannot read $log_file; check permissions)"; fi
   elif have journalctl && systemctl cat "${service}.service" >/dev/null 2>&1; then
     journalctl -u "${service}.service" --no-pager --since "-${since#-}" 2>&1
   fi
@@ -232,7 +283,7 @@ silo_logs_tail() {
   elif [ "$mode" = docker ]; then
     docker logs --tail "$n" "$container" 2>&1
   elif [ -n "$log_file" ]; then
-    if [ -r "$log_file" ]; then tail -n "$n" "$log_file" 2>&1; else echo "(cannot read $log_file; check permissions)"; fi
+    if [ -f "$log_file" ] && [ -r "$log_file" ]; then tail -n "$n" < "$log_file" 2>&1; else echo "(cannot read $log_file; check permissions)"; fi
   elif have journalctl && systemctl cat "${service}.service" >/dev/null 2>&1; then
     journalctl -u "${service}.service" --no-pager -n "$n" 2>&1
   else
@@ -243,6 +294,11 @@ silo_logs_tail() {
 [ -n "$port" ] || port="$(env_value PORT)"
 if [ -z "$port" ]; then
   if [ "$mode" = native ] && [ "$dsm" = false ]; then port=8080; else port=8090; fi
+fi
+
+if ! valid_port "$port"; then
+  echo "Invalid HTTP port; specify --port 1 through 65535" >&2
+  exit 2
 fi
 
 section "When and where"
@@ -259,7 +315,7 @@ else
     dsm_fix="$(env_value smallfixnumber /etc.defaults/VERSION)"
     [ -n "$dsm_ver" ] && echo "Synology DSM: ${dsm_ver}-${dsm_build}${dsm_fix:+ Update $dsm_fix}"
   fi
-  if [ -r "$dsm_root/INFO" ]; then
+  if [ "$dsm" = true ] && [ -r "$dsm_root/INFO" ]; then
     spk_ver="$(env_value version "$dsm_root/INFO")"
     spk_arch="$(env_value arch "$dsm_root/INFO")"
     echo "DSM package ($dsm_root): version=${spk_ver:-unknown} arch=${spk_arch:-unknown}"
@@ -299,24 +355,22 @@ else
   if [ "$dsm" = true ]; then
     have synopkg && synopkg status silo 2>&1 | sed 's/^/synopkg: /'
     pid_file="$dsm_root/var/run/silo.pid"
-    if [ -r "$pid_file" ]; then
-      dsm_pid="$(tr -d '[:space:]' < "$pid_file")"
-      if [ -n "$dsm_pid" ] && kill -0 "$dsm_pid" 2>/dev/null; then
+    if [ ! -x "$dsm_root/var/run" ]; then
+      echo "DSM run directory unavailable to this account; PID unknown"
+    elif [ -r "$pid_file" ]; then
+      dsm_pid="$(head -n 1 "$pid_file")"
+      if [[ "$dsm_pid" =~ ^[1-9][0-9]*$ ]] && [ "/proc/$dsm_pid/exe" -ef "$dsm_root/target/bin/silo" ]; then
         echo "DSM silo.pid: $dsm_pid (running)"
       else
-        echo "DSM silo.pid: ${dsm_pid:-empty} (stale or process not visible to $(id -un))"
+        echo "DSM silo.pid: stale or process identity unavailable"
       fi
-    elif [ -e "$pid_file" ]; then
-      echo "DSM silo.pid exists at $pid_file (not readable by $(id -un))"
     else
-      echo "DSM silo.pid not present at $pid_file"
+      echo "DSM silo.pid missing or unreadable"
     fi
-  fi
-  if have systemctl && systemctl cat "${service}.service" >/dev/null 2>&1; then
-    # Never print Environment or EnvironmentFiles contents; pick safe properties only.
+  elif have systemctl && systemctl cat "${service}.service" >/dev/null 2>&1; then
     systemctl show "${service}.service" \
       -p Id,User,Group,ActiveState,SubState,Result,ExecMainPID,ExecMainStatus,NRestarts,ActiveEnterTimestamp 2>/dev/null
-  elif [ "$dsm" = false ]; then
+  else
     echo "systemd unit ${service}.service: not found"
   fi
   # Omit command-line arguments so space-separated flags cannot expose secrets.
@@ -325,18 +379,20 @@ else
 fi
 
 section "Non-secret settings from .env"
-if [ -n "$env_file" ] && [ -r "$env_file" ]; then
+if [ "$mode" = docker ]; then
+  echo "(skipped: plain Docker mode)"
+elif [ -f "$env_file" ] && [ -r "$env_file" ]; then
   echo "env file: $env_file"
   for k in SILO_OMNIBUS_IMAGE SILO_IMAGE MEDIA_ROOT MEDIA_CONTAINER_ROOT SILO_DATA_ROOT PORT JF_PORT ABS_PORT SILO_JELLYFIN_ENABLED SILO_AUDIOBOOKSHELF_ENABLED COMPOSE_FILE COMPOSE_PROFILES ENABLE_REDIS ENABLE_MEILISEARCH SILO_SEARCH_PROVIDER SILO_ARTWORK_STORAGE SILO_ARTWORK_PATH SILO_PLUGIN_CACHE_DIR SILO_TRANSCODE_DIR SILO_DOWNLOAD_ARTIFACT_DIR SILO_FFMPEG_PATH SILO_HW_ACCEL SILO_HW_DEVICE POSTGRES_TUNE POSTGRES_TUNE_MEMORY POSTGRES_TUNE_STORAGE SILO_MIGRATE_TIMEOUT MEILISEARCH_IMAGE MEILISEARCH_HOST MEILISEARCH_PORT; do
     v="$(env_value "$k")"
     [ -n "$v" ] && echo "$k=$v"
   done
-  if grep -qE '^[[:space:]]*SECRET_KEY=.+' "$env_file"; then echo "SECRET_KEY is set (value not shown)"; else echo "SECRET_KEY is NOT set in $env_file"; fi
-  grep -qE '^[[:space:]]*(MEILI_MASTER_KEY|SILO_MEILISEARCH_API_KEY)=.+' "$env_file" && echo "Meilisearch key is set (value not shown)"
-elif [ -n "$env_file" ] && [ -e "$env_file" ]; then
-  echo "($env_file exists but is not readable by $(id -un))"
+  if grep -qE '^[[:space:]]*SECRET_KEY=.+' < "$env_file"; then echo "SECRET_KEY is set (value not shown)"; else echo "SECRET_KEY not found in this file; check other configuration sources"; fi
+  grep -qE '^[[:space:]]*(MEILI_MASTER_KEY|SILO_MEILISEARCH_API_KEY)=.+' < "$env_file" && echo "Meilisearch key is set (value not shown)"
+elif [ -n "$env_file" ]; then
+  echo "($env_file missing or unreadable by $(id -un))"
 else
-  echo "(skipped: no readable .env found)"
+  echo "(no readable settings file found; use --env-file for a native install)"
 fi
 
 section "Health and readiness on port $port"
@@ -351,14 +407,12 @@ section "PostgreSQL and Redis"
 if [ "$mode" = compose ]; then
   if [ -n "$(docker compose ps -q postgres 2>/dev/null)" ]; then
     docker compose exec -T postgres pg_isready </dev/null 2>&1
-  elif [ -n "$cid" ] && docker exec "$cid" pg_isready -q </dev/null 2>/dev/null; then
-    docker exec "$cid" pg_isready </dev/null 2>&1
   else
-    echo "no running bundled postgres service (external database, or it is stopped)"
+    bundled_postgres
   fi
   if [ -n "$(docker compose ps -q redis 2>/dev/null)" ]; then
     printf 'redis: '; docker compose exec -T redis redis-cli ping </dev/null 2>&1
-  elif [ -n "$cid" ] && docker exec "$cid" sh -c 'command -v redis-cli >/dev/null 2>&1' </dev/null 2>/dev/null; then
+  elif [ -n "$cid" ] && docker exec "$cid" test -f /run/silo-omnibus/redis.enabled </dev/null 2>/dev/null; then
     printf 'redis: '; docker exec "$cid" redis-cli ping </dev/null 2>&1 || echo "(bundled redis off or stopped)"
   else
     echo "no running bundled redis service (external Redis, or it is stopped)"
@@ -366,82 +420,19 @@ if [ "$mode" = compose ]; then
 elif [ "$mode" = docker ]; then
   if docker ps --format '{{.Names}}' | grep -qx 'Silo-PostgreSQL'; then
     docker exec Silo-PostgreSQL pg_isready </dev/null 2>&1
-  elif [ -n "$cid" ] && docker exec "$cid" pg_isready -q </dev/null 2>/dev/null; then
-    docker exec "$cid" pg_isready </dev/null 2>&1
   else
-    echo "no running container named Silo-PostgreSQL; check the database container by hand"
+    bundled_postgres
   fi
   echo "Redis: check it with: docker exec <redis-container> redis-cli ping"
 else
-  remote_pg=false
-  if [ -z "$pg_socket" ] && pg_is_remote_in_env "$env_file"; then
-    remote_pg=true
+  if ! native_postgres; then
+    echo "PostgreSQL: remote or unknown target; check /api/v1/ready and the configured database"
   fi
-  [ -n "$pg_socket" ] || [ "$remote_pg" = true ] || pg_socket="$(pg_socket_from_env "$env_file")"
-  if [ -z "$pg_socket" ] && [ "$remote_pg" = false ]; then
-    for sock_dir in "$dsm_root/var/run" /run/postgresql /var/run/postgresql /tmp; do
-      if [ -e "$sock_dir/.s.PGSQL.5432" ]; then
-        pg_socket="$sock_dir"
-        break
-      fi
-    done
-    [ -z "$pg_socket" ] && [ "$dsm" = true ] && pg_socket="$dsm_root/var/run"
-  fi
-  pg_isready_bin=""
-  for candidate in "$dsm_root/target/pgsql/usr/lib/postgresql/18/bin/pg_isready" "$(command -v pg_isready 2>/dev/null || true)"; do
-    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
-      pg_isready_bin="$candidate"
-      break
-    fi
-  done
-  if [ -z "$pg_isready_bin" ]; then
-    for candidate in /usr/lib/postgresql/*/bin/pg_isready; do
-      if [ -x "$candidate" ]; then pg_isready_bin="$candidate"; break; fi
-    done
-  fi
-  if [ "$remote_pg" = true ]; then
-    echo "PostgreSQL: DATABASE_URL targets a remote host (skipping local socket probe; check /api/v1/ready and the database host)"
-  elif [ -n "$pg_socket" ]; then
-    echo "PostgreSQL Unix-socket directory: $pg_socket"
-    if [ -d "$pg_socket" ]; then
-      ls -ld "$pg_socket" 2>&1
-      found_sock=false
-      for sf in "$pg_socket"/.s.PGSQL.*; do
-        [ -e "$sf" ] || continue
-        found_sock=true
-        ls -l "$sf" 2>&1
-      done
-      [ "$found_sock" = true ] || echo "  no .s.PGSQL.* socket file visible in $pg_socket"
-    else
-      echo "  socket directory does not exist"
-    fi
-    if [ -n "$pg_isready_bin" ]; then
-      pg_user="$(pg_user_from_env "$env_file")"
-      [ -n "$pg_user" ] || pg_user="silo"
-      pg_env=()
-      if [ "$dsm" = true ] && [ -d "$dsm_root/target/pgsql/usr/lib/postgresql/18/lib" ]; then
-        pg_env=(env "LD_LIBRARY_PATH=$dsm_root/target/pgsql/usr/lib/postgresql/18/lib:$dsm_root/target/runtime/lib")
-      fi
-      printf '  pg_isready: '
-      "${pg_env[@]}" "$pg_isready_bin" -h "$pg_socket" -U "$pg_user" 2>&1
-    else
-      echo "  pg_isready not found on host"
-    fi
-  elif [ -n "$pg_isready_bin" ]; then
-    pg_user="$(pg_user_from_env "$env_file")"
-    [ -n "$pg_user" ] || pg_user="silo"
-    printf 'PostgreSQL (localhost TCP): '
-    "$pg_isready_bin" -h 127.0.0.1 -U "$pg_user" 2>&1
-  else
-    echo "pg_isready not installed and no local PostgreSQL Unix socket detected"
-  fi
-  if [ "$(env_value ENABLE_REDIS)" = "false" ]; then
-    echo "Redis: disabled in .env (ENABLE_REDIS=false)"
-  elif have redis-cli; then
-    printf 'redis: '; redis-cli ping 2>&1 || true
-  else
-    echo "Redis: redis-cli not on PATH (check REDIS_URL host if configured)"
-  fi
+  case "$(env_value REDIS_URL)" in
+    redis://127.0.0.1:6379)
+      if have redis-cli; then redis-cli -h 127.0.0.1 -p 6379 ping 2>&1; else echo "redis-cli not installed"; fi ;;
+    *) echo "Redis: check the configured service if enabled; skipping the default local probe" ;;
+  esac
 fi
 
 section "Meilisearch (optional search engine)"
@@ -456,13 +447,13 @@ elif [ "$mode" = docker ]; then
   meili="$(docker ps -a --format '{{.ID}} {{.Image}}' | awk '$2 ~ /meilisearch/ { print $1; exit }')"
 fi
 if [ "$mode" = native ]; then
-  if [ "$(env_value SILO_SEARCH_PROVIDER)" = "meilisearch" ] || [ "$(env_value ENABLE_MEILISEARCH)" = "true" ]; then
-    if have curl; then
-      printf 'local Meilisearch (127.0.0.1:7700): '; curl -sS -m 3 http://127.0.0.1:7700/health || echo "(no response on localhost:7700; may run on another host)"; echo
-    fi
-  else
-    echo "no local Meilisearch enabled in .env (Silo uses PostgreSQL search unless configured in Admin)"
-  fi
+  case "$(env_value SILO_MEILISEARCH_URL)" in
+    http://127.0.0.1:7700)
+      if have curl; then
+        printf 'local Meilisearch: '; curl -sS -m 3 http://127.0.0.1:7700/health || echo "(no response)"; echo
+      fi ;;
+    *) echo "Check the configured search provider in Silo; skipping the default local probe" ;;
+  esac
 elif [ -z "$meili" ]; then
   echo "no Meilisearch container found (Silo uses PostgreSQL search unless it points at a Meilisearch elsewhere)"
 else
@@ -478,7 +469,7 @@ else
   echo "warnings and errors, last $since:"
   docker logs --since "$since" "$meili" 2>&1 | grep -E 'WARN|ERROR|required|incompatible' | tail -n 15 | redact
 fi
-echo "(Silo's own view: Admin > Server > Search, or Admin > Settings > Library & Metadata > Search status)"
+echo "(Silo's own view: Admin > Settings > Library & Metadata > Search status)"
 
 if [ "$mode" != native ]; then
   section "Inside the Silo container"
@@ -508,60 +499,58 @@ else
   section "Host media paths, permissions, FFmpeg, GPU, and disk"
   media_root="$(env_value MEDIA_ROOT)"
   echo "media paths:"
-  checked_media=false
-  for d in "$media_root" /mnt/media; do
-    if [ -z "$d" ] || [ ! -e "$d" ]; then continue; fi
-    checked_media=true
-    ls -ld "$d" 2>&1
-    if [ -r "$d" ] && [ -x "$d" ]; then
-      count="$(find "$d" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d '[:space:]')"
-      echo "  readable by $(id -un): yes (${count} top-level entries)"
-    else
-      echo "  readable by $(id -un): NO (permission denied)"
-    fi
-    if have synoacltool; then
-      syno_silo_acl="$(synoacltool -get "$d" 2>/dev/null | grep -E 'user:silo:|group:administrators:|everyone:' || true)"
-      if [ -n "$syno_silo_acl" ]; then
-        printf '%s\n' "$syno_silo_acl" | sed 's/^/  synoacl: /'
+  if [ -n "$media_root" ]; then
+    ls -ld -- "$media_root" 2>&1
+    echo "Check read and traverse permissions as the Silo service account."
+    if [ "$dsm" = true ] && have synoacltool; then
+      if acl="$(synoacltool -get "$media_root" 2>/dev/null)"; then
+        printf '%s\n' "$acl" | grep -F 'user:silo:' | sed 's/^/  synoacl: /'
+        echo "Check effective access in DSM, including group and inherited permissions."
       else
-        echo "  synoacl: no explicit 'user:silo' entry on $d (grant Read only to System internal user 'silo' in DSM Shared Folder permissions)"
+        echo "  synoacl: could not read ACLs as the current account"
       fi
     fi
-  done
-  if [ -d "$dsm_root/shares" ]; then
+  else
+    echo "  No MEDIA_ROOT found; verify the host paths in Admin > Libraries."
+  fi
+  if [ "$dsm" = true ] && [ -d "$dsm_root/shares" ]; then
     echo "DSM package share links ($dsm_root/shares):"
     ls -la "$dsm_root/shares" 2>&1
   fi
-  [ "$checked_media" = true ] || echo "  (no MEDIA_ROOT or /mnt/media path found on disk)"
 
   echo "GPU devices:"
   ls -l /dev/dri 2>/dev/null || echo "  /dev/dri not present (no VA-API/QSV)"
   have nvidia-smi && nvidia-smi --query-gpu=name,driver_version,utilization.gpu --format=csv,noheader 2>&1 | sed 's/^/  nvidia: /'
 
-  ff_cfg="$(env_value SILO_FFMPEG_PATH)"
-  ff=""
-  for candidate in "$ff_cfg" /opt/silo-ffmpeg/bin/ffmpeg "$dsm_root/target/ffmpeg/bin/ffmpeg" /usr/lib/jellyfin-ffmpeg/ffmpeg "$(command -v ffmpeg 2>/dev/null || true)"; do
-    if [ -n "$candidate" ] && [ -x "$candidate" ]; then ff="$candidate"; break; fi
-  done
   echo "ffmpeg:"
+  # Report configured paths without running programs named in an env file.
+  ff="$(env_value SILO_FFMPEG_PATH)"
   if [ -n "$ff" ]; then
-    ff_env=()
-    if [ "$dsm" = true ] && [ -d "$dsm_root/target/runtime/lib" ]; then
-      ff_env=(env "LD_LIBRARY_PATH=$dsm_root/target/runtime/lib")
+    if [ -f "$ff" ] && [ -x "$ff" ]; then
+      echo "  configured path is executable by the current account"
+    else
+      echo "  configured path missing or not executable by the current account"
     fi
-    echo "  path: $ff"
-    "${ff_env[@]}" "$ff" -hide_banner -version 2>&1 | head -n 1 | sed 's/^/  /'
   else
-    echo "  ffmpeg not found"
+    for ff in /opt/silo-ffmpeg/bin/ffmpeg /usr/lib/jellyfin-ffmpeg/ffmpeg "$(command -v ffmpeg)"; do
+      if [ -x "$ff" ]; then echo "  available: $ff"; break; fi
+    done
+    [ -n "$ff" ] || echo "  ffmpeg not found"
   fi
 
   echo "disk:"
   seen_dirs=" "
-  for d in "$(env_value SILO_ARTWORK_PATH)" "$(env_value SILO_PLUGIN_CACHE_DIR)" "$(env_value SILO_TRANSCODE_DIR)" "$dsm_root/var" "$dsm_root/tmp" /var/lib/silo /tmp/silo-transcode; do
+  package_var=""
+  package_tmp=""
+  if [ "$dsm" = true ]; then
+    package_var="$dsm_root/var"
+    package_tmp="$dsm_root/tmp"
+  fi
+  for d in "$(env_value SILO_ARTWORK_PATH)" "$(env_value SILO_PLUGIN_CACHE_DIR)" "$(env_value SILO_TRANSCODE_DIR)" "$package_var" "$package_tmp" /var/lib/silo /tmp/silo-transcode; do
     if [ -z "$d" ] || [ ! -d "$d" ]; then continue; fi
     case "$seen_dirs" in *" $d "*) continue ;; esac
     seen_dirs="${seen_dirs}${d} "
-    df -h "$d" 2>/dev/null | tail -n 1 | sed "s#^#  $d: #"
+    printf '  %s: ' "$d"; df -h -- "$d" 2>/dev/null | tail -n 1
   done
 fi
 
@@ -576,7 +565,10 @@ else
 fi
 
 if [ "$mode" = native ] && [ -n "$log_file" ]; then
-  section "Most frequent warning and error messages (recent lines in $log_file)"
+  section "Most frequent warning and error messages (last 5000 lines in $log_file)"
+  if [ ! -f "$log_file" ] || [ ! -r "$log_file" ]; then
+    echo "Log file unavailable to this account"
+  fi
 else
   section "Most frequent warning and error messages, last $since"
 fi
@@ -588,17 +580,18 @@ silo_logs_since \
 if [ "$mode" = compose ]; then
   echo "(counts; drill into one with: docker compose logs --since $since silo | grep -F '<message>')"
 elif [ "$mode" = native ] && [ -n "$log_file" ]; then
-  echo "(counts; drill into one with: grep -F '<message>' '$log_file' | tail -n 40)"
+  echo "(counts from the log file; --since applies only to Docker and the journal)"
 elif [ "$mode" = native ]; then
-  echo "(counts; drill into one with: journalctl -u ${service}.service --since -${since#-} --no-pager | grep -F '<message>')"
+  echo "(counts from the service journal)"
 fi
 
 section "Warnings and errors in the last $lines log lines (redacted)"
 silo_logs_tail "$lines" | grep -iE 'level=(warn|error)|"level":"(warn|error)"|fatal|panic|failed|unreachable|refus|denied|required|bootstrap:|database pool:|loading settings:|log stream hub' | redact | tail -n 80
 
-if [ "$dsm" = true ] && [ -r "$dsm_root/var/logs/postgresql.log" ]; then
+if [ "$dsm" = true ] && [ -f "$dsm_root/var/logs/postgresql.log" ] && [ -r "$dsm_root/var/logs/postgresql.log" ]; then
   section "Bundled PostgreSQL warnings and errors ($dsm_root/var/logs/postgresql.log, redacted)"
-  tail -n 200 "$dsm_root/var/logs/postgresql.log" 2>&1 | grep -iE 'FATAL|ERROR|PANIC|could not|permission denied' | redact | tail -n 30 || echo "(no errors in last 200 lines)"
+  pg_errors="$(tail -n 200 "$dsm_root/var/logs/postgresql.log" | grep -iE 'FATAL|ERROR|PANIC|could not|permission denied' | redact | tail -n 30)"
+  echo "${pg_errors:-(no errors in last 200 lines)}"
 fi
 
 section "Last 30 log lines (redacted)"

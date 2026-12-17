@@ -21,7 +21,7 @@ or descriptions.
      which account runs Silo (`systemctl show -p User,Group silo.service`) and
      verify every parent directory has traverse (`x`) permission and the media
      folders have read (`r`) permission for that user or group (`namei -l "/srv/media/Movies"`).
-   - **Synology DSM native `.spk`**: the package runs as DSM's unprivileged
+   - **Community Synology DSM package**: the package runs as DSM's unprivileged
      **System internal user** named `silo` (never `root`). Libraries point at
      the NAS volume path such as `/volume1/media/Movies` (or `/volume2/...`).
      Check the share link and DSM ACLs:
@@ -31,13 +31,14 @@ or descriptions.
      synoacltool -get "/volume1/media"
      ```
 
-     If `user:silo:allow:r` is missing, tell the user to open **DSM > Control
-     Panel > Shared Folder**, select the shared folder (or `homes` for Synology
-     Drive personal folders), choose **Edit > Permissions**, switch the
-     dropdown from *Local users* to **System internal user**, and tick **Read
-     only** for **`silo`** (ensuring subfolders under `homes/<user>/Drive/...`
-     also allow traverse/read). Never tell them to run `chmod -R 777` on a DSM
-     shared folder; that breaks Synology ACL inheritance.
+     Check effective permissions in **DSM > Control Panel > Shared Folder >
+     Edit > Permissions > System internal user**. A missing `user:silo` line
+     alone cannot establish a denial. Check group membership, inheritance,
+     and whether the account can traverse each parent directory. If Silo
+     lacks access, follow the backup and consent rules before granting
+     **Read only** to `silo` on the intended media folder. For personal
+     Drive files, use a dedicated media folder. Keep other users’ home
+     directories private and preserve the existing DSM ACLs.
 
 2. **Does the library point at the path Silo sees?** Compare the folder shown
    in **Admin > Libraries** with the path you just listed. In Docker, a host

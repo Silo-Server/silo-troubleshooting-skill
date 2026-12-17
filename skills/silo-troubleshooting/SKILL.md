@@ -49,7 +49,7 @@ and protect their data above everything else.
    - One non-secret key: `grep '^MEDIA_ROOT=' .env`.
    - A secret exists: `grep -c '^SECRET_KEY=' .env`, or inside the container
      `sh -c '[ ${#SECRET_KEY} -ge 32 ] && echo "SECRET_KEY set" || echo "SECRET_KEY missing or short"'`.
-   - The database URL with its password masked: see
+   - To check where the database runs without printing the URL, see
      `references/startup-and-database.md`.
 6. **Never do these, even if asked casually** (explain why and offer the safe
    route instead):
@@ -99,37 +99,45 @@ Command conventions used in the references:
 
 | Setup | Run inside / on host | Silo logs | Database shell |
 |---|---|---|---|
-| Docker Compose (run from the Compose directory) | `docker compose exec silo <cmd>` | `docker compose logs silo` | `docker compose exec postgres psql -U silo -d silo` |
-| Unraid / plain Docker | `docker exec <silo-container> <cmd>` | `docker logs <silo-container>` | `docker exec -i Silo-PostgreSQL psql -U silo -d silo -c '...'` |
-| Native Linux (`systemd`) | `<cmd>` on host | `journalctl -u silo --no-pager` | `psql -U silo -d silo` (add `-h <socket-dir>` for Unix sockets) |
-| Synology DSM native `.spk` | `<cmd>` on NAS | `tail -n 200 /var/packages/silo/var/logs/silo.log` | `/var/packages/silo/target/pgsql/usr/lib/postgresql/18/bin/psql -h /var/packages/silo/var/run -U silo -d silo` |
+| Docker Compose with bundled PostgreSQL | `docker compose exec silo <cmd>` | `docker compose logs --tail 200 silo` | `docker compose exec -u silo silo psql -h /run/postgresql -U silo -d silo` |
+| Advanced Compose with separate services | `docker compose exec silo <cmd>` | `docker compose logs --tail 200 silo` | `docker compose exec postgres psql -U silo -d silo` |
+| Plain Docker or Unraid | `docker exec <silo-container> <cmd>` | `docker logs --tail 200 <silo-container>` | For the bundled database use `docker exec -u silo Silo psql -h /run/postgresql -U silo -d silo`. For a separate container use `docker exec -i Silo-PostgreSQL psql -U silo -d silo -c '...'`. |
+| Native Linux (`systemd`) | On the host | Use the snapshot with `--service silo` | `psql -h <host-or-socket-dir> -p <port> -U silo -d silo` |
+| Community Synology DSM package | On the NAS | Use the snapshot with `--native` | Only the package account can normally reach the private socket. See [startup and database](references/startup-and-database.md). |
 
-Adjust user and database names if the user changed `POSTGRES_USER` or
-`POSTGRES_DB`. In the single-container omnibus Docker image, PostgreSQL runs
-inside the `silo` container (`docker compose exec silo psql -U silo -d silo`).
-The Unraid templates name the containers `Silo` and `Silo-PostgreSQL`. Default
+Run Compose commands in the project directory. Adjust service, user and
+database names to match the installation. The bundled database uses peer
+authentication, so run the client as the `silo` operating system user.
+The older Unraid templates name the containers `Silo` and `Silo-PostgreSQL`. Default
 host port is `8090` (`8080` on a raw native binary when `PORT` is unset);
 Compose maps `8090` to container port `8080`. FFmpeg in current Silo images is
-at `/opt/silo-ffmpeg/bin/ffmpeg` and `/opt/silo-ffmpeg/bin/ffprobe`
+on `PATH` under `/opt/silo-ffmpeg/bin/`
 (`/usr/lib/jellyfin-ffmpeg/` on older images, and
-`/var/packages/silo/target/ffmpeg/bin/` on Synology DSM).
+`/var/packages/silo/target/ffmpeg/bin/` on Synology DSM). In older
+examples that name the Jellyfin directory, use the installed path above.
 
 ### 2. Take a snapshot
 
-Run the bundled read-only script from the Compose directory (or with
-`--container` or `--native`). It never changes anything and masks secrets in
-logs:
+Choose one command for the installation. The script filters known secret
+formats from logs. Review the output locally before sharing it.
 
 ```sh
-bash <skill-dir>/scripts/silo-snapshot.sh
+bash <skill-dir>/scripts/silo-snapshot.sh                          # from the Compose directory
 bash <skill-dir>/scripts/silo-snapshot.sh --container Silo --port 8090
-bash <skill-dir>/scripts/silo-snapshot.sh --native                  # systemd, host binary, or Synology DSM .spk
-bash <skill-dir>/scripts/silo-snapshot.sh --since 24h               # widen the log summary window
+bash <skill-dir>/scripts/silo-snapshot.sh --native                 # community DSM package
+bash <skill-dir>/scripts/silo-snapshot.sh --service silo --env-file /etc/silo/silo.env
+bash <skill-dir>/scripts/silo-snapshot.sh --native --env-file .env --log-file /var/log/silo.log
 ```
 
-`<skill-dir>` is the directory containing this `SKILL.md`. The script includes
-a count of the most frequent warning and error messages over `--since`
-(default 6h); start from that list instead of paging through raw logs.
+`<skill-dir>` contains this file. For native Linux use the unit and settings
+file you identified in step 1. Use `--service` to select a systemd unit on a
+host that also has the DSM package. Pass `--pg-socket /run/postgresql` only
+when you know the socket directory. A successful probe shows that a server
+answers there. Check Silo’s own connection with `/api/v1/ready`.
+
+Start with the frequent warnings and errors. Docker and journal summaries
+cover six hours by default. Add `--since 24h` to widen the window. File
+summaries always cover the last 5,000 lines.
 
 If Silo runs on another machine the user can reach over SSH, pipe the script
 there instead of copying it:
@@ -138,8 +146,7 @@ there instead of copying it:
 ssh user@host 'cd /path/to/compose/dir && bash -s -- --since 6h' < <skill-dir>/scripts/silo-snapshot.sh
 ```
 
-When PostgreSQL or Redis run on a different host from Silo, the snapshot
-reports them as "no running bundled service". Check them on their own host
+When PostgreSQL or Redis runs elsewhere, check it on its own host
 with the read-only commands in `references/startup-and-database.md`. For SQL
 over SSH, send the query on stdin so shell quoting cannot mangle it:
 

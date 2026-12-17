@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Run from the repository root with bash tests/snapshot.sh.
+set -eu
+script="$PWD/skills/silo-troubleshooting/scripts/silo-snapshot.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+mkdir -p bin dsm/var/logs dsm/var/run
+touch dsm/INFO
+echo "$$" > dsm/var/run/silo.pid
+echo 'ERROR from-package' > dsm/var/logs/postgresql.log
+echo 'package-log' > dsm/var/logs/silo.log
+printf 'PORT=18095\nDATABASE_URL=postgres://silo@/silo?host=%s/dsm/var/run\n' "$tmp" > dsm/var/.env
+echo "MEDIA_ROOT=$tmp" >> dsm/var/.env
+
+# Expose only text utilities and our own stand-ins for host services.
+for tool in awk cut grep head sed sort tail tr uniq wc; do
+  ln -s "$(command -v "$tool")" "bin/$tool"
+done
+cat > bin/stub <<'STUB'
+#!/bin/bash
+case "${0##*/}" in
+  docker)
+    case "$*" in
+      'compose ps -a -q silo') [[ -e running ]] && echo container ;;
+      'exec -u silo container pg_isready '*) echo 'rejecting connections'; exit 1 ;;
+      *SNAP_MEDIA=*) echo "${*%% sh -c*}" ;;
+    esac ;;
+  pg_isready|curl|journalctl|redis-cli) echo "${0##*/} $*" ;;
+  ffmpeg) echo 'ffmpeg fixture' ;;
+  synoacltool) exit 1 ;;
+  systemctl) exit 0 ;;
+esac
+STUB
+chmod +x bin/stub
+for tool in docker pg_isready curl journalctl redis-cli ffmpeg systemctl synoacltool date uname ls id ps df find; do
+  ln -s stub "bin/$tool"
+done
+
+failed=0
+check() {
+  local expected=true
+  [ "$1" = contains ] || expected=false
+  local found=false
+  if grep -Fq -- "$2" out; then found=true; fi
+  if [ "$found" = "$expected" ]; then echo "--- PASS: $*"; else echo "--- FAIL: $*"; failed=1; fi
+}
+snapshot() {
+  env -i PATH="$tmp/bin" SILO_DSM_PKG_ROOT="$tmp/dsm" /bin/bash "$script" "$@" >out 2>&1
+}
+printf 'PORT=18111\nMEDIA_CONTAINER_ROOT=/test-media\n' > .env
+snapshot --container Silo
+check contains 'localhost:18111/api/v1/health'
+check contains 'SNAP_MEDIA=/test-media'
+check absent from-package
+touch compose.yaml
+snapshot || true
+check contains 'No Compose service'
+touch running
+snapshot
+check contains 'rejecting connections'
+check absent from-package
+rm compose.yaml running
+
+snapshot
+check contains 'mode: native'
+check contains 'could not read ACLs'
+check absent '(running)'
+check contains 'localhost:18095/api/v1/ready'
+check contains 'package-log'
+check contains 'from-package'
+check contains 'dsm/var/run -p 5432 -U silo'
+echo 'DATABASE_URL=postgres://app@localhost:5544/silo' > service.env
+echo 'REDIS_URL=redis://cache.example/0' >> service.env
+snapshot --service other.service --env-file service.env
+check contains 'journalctl -u other.service --no-pager'
+check absent 'DSM package ('
+check absent 'package-log'
+check contains 'pg_isready -h localhost -p 5544 -U app'
+check absent 'redis-cli '
+
+echo 'DATABASE_URL=postgres:///silo?host=db.example' > service.env
+snapshot --service other --env-file service.env
+check absent 'pg_isready -h'
+mkdir socket
+echo "DATABASE_URL=postgres://app@/silo?host=$tmp%2Fsocket&port=5545" > service.env
+snapshot --service other --env-file service.env
+check contains '/socket -p 5545 -U app'
+snapshot --pg-socket "$tmp/missing" --service other --env-file service.env
+check contains 'readiness unknown'
+check absent 'pg_isready -h'
+
+echo 'DATABASE_URL=postgresql://localhost?sslmode=disable' > service.env
+echo "SILO_FFMPEG_PATH=$tmp/bin/ffmpeg" >> service.env
+echo 'SECRET_KEY=fixture_key' >> service.env
+snapshot --service other --env-file service.env
+check contains 'pg_isready -h localhost -p 5432 -U silo'
+check absent 'fixture_key'
+check absent 'ffmpeg fixture'
+echo 'DATABASE_URL=host=localhost port=5546 user=app dbname=silo' > service.env
+snapshot --service other --env-file service.env
+check contains 'pg_isready -h localhost -p 5546 -U app'
+
+if snapshot --container Silo --native; then
+  echo "--- FAIL: incompatible modes accepted"
+  failed=1
+fi
+check contains 'cannot be combined'
+exit "$failed"
