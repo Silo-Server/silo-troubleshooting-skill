@@ -258,11 +258,11 @@ bash skills/silo-troubleshooting/scripts/silo-snapshot.sh --service silo --env-f
 
 ## Contributing
 
-If a step is wrong, report the Silo version and what you saw. Maintainers
-and contributors with a previously merged Silo pull request or a maintainer’s
-invitation can submit a fix without opening an issue. Describe how you
-verified the correction and link any existing report. Keep the safety rules
-intact.
+To report an incorrect step, use [this repository’s issue tracker](https://github.com/Silo-Server/silo-troubleshooting-skill/issues)
+and include the Silo version and what you saw. Maintainers and contributors
+with a previously merged Silo pull request or a maintainer’s invitation can
+submit a fix without opening an issue. Describe how you verified the
+correction and link any existing report. Keep the safety rules intact.
 
 ## License
 
