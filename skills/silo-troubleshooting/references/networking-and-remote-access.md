@@ -4,6 +4,10 @@ Use this when Silo works on the LAN but not remotely, the web app loads but
 live updates or playback fail, you see redirect loops or mixed-content errors,
 or apps cannot find the server.
 
+For [Silo Live](silo-live.md), check the native API path through the proxy.
+Keep signed playback paths out of logs and chat. Jellyfin-compatible clients
+cannot see Silo Live.
+
 ## Ports
 
 | Container port | Default host port (`.env`) | Purpose |

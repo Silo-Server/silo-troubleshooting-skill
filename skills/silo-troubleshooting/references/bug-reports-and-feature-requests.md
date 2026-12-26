@@ -26,12 +26,11 @@ file, post, comment, or react on the user's behalf.
 - **Neither**: a configuration problem you already fixed, or a question. No
   report needed; say so.
 
-Check the feature against Silo's permanent non-goals before drafting. Silo will
-not accept Live TV, OTA/DVB tuners, IPTV (M3U/Xtream), EPG/XMLTV guides, DVR,
-or `.strm` remote-stream files, as core features or plugins. Tell the user
-plainly and do not draft a request for these. The reasoning is in the Silo
-repository's `docs/non-goals.md`. Silo's documentation suggests running
-Jellyfin, Plex, or a dedicated tuner backend alongside Silo for live TV.
+Check [Silo's non-goals](https://github.com/Silo-Server/silo-server/blob/main/docs/non-goals.md)
+before drafting a feature request. Explain any exclusion and skip that
+request. [Silo Live](silo-live.md) supports scheduled library channels,
+HDHomeRun-compatible network tuners, admin M3U playlists and XMLTV guides.
+Use that guide to distinguish a bug from an excluded feature such as DVR.
 
 Audiobooks, ebooks, podcasts, and Audiobookshelf compatibility are beta. Bugs
 there are still worth drafting; say in the draft that it concerns a beta
@@ -48,6 +47,8 @@ Search several ways: the exact error message (a distinctive fragment in
 quotes), the feature or setting name, and plain-language synonyms ("GPU",
 "hardware acceleration", "VAAPI", "QSV"). Searches go to GitHub, so never put
 hostnames, IP addresses, usernames, email addresses, or media titles in them.
+For Live, search by symptom and problem code. Omit source and channel names,
+addresses, identifiers and guide text from searches and reviewer briefs.
 
 With the GitHub CLI (`gh`) installed:
 
@@ -115,7 +116,11 @@ it. Do not keep an unredacted copy in the folder.
 
 ### Bugs
 
-**Reproduce it now.** Ask the user to make the problem happen again on their
+For Silo Live, first check [the channel guide](silo-live.md). Starting a
+stream can interrupt other viewers. If a repeat would be disruptive, use
+existing evidence and say why you skipped it.
+
+**Reproduce it when safe.** Ask the user to make the problem happen again on their
 current build, note the time, and capture the logs from that attempt. If it
 cannot be reproduced on demand, say so in the draft ("seen 3 times since
 12 March, not reproducible on demand") instead of presenting older logs as a
@@ -136,9 +141,18 @@ Collect for every bug:
   description, or how an earlier build behaved.
 - Raw log lines around the failure, including the lines just before the first
   error: **Admin > Logs** filtered by component or playback session, or
-  `docker compose logs --since <time> silo`.
+  `docker compose logs --since <time> silo`. For Live, follow the privacy
+  rules in `silo-live.md` before reading any logs.
 
-Playback problems also need:
+For Silo Live, record the channel kind, affected profiles by category,
+client build, time with time zone, and where the failure occurred. For
+imports and listings include the last applied refresh, status and mapping
+result. For tuner or playlist playback include the session state, refusal
+code or end reason, output format and whether other viewers were affected,
+where known. Use sanitized status fields in place of raw requests, stream
+URLs or file probes.
+
+File playback problems, including scheduled library channels, also need:
 
 - The file's streams: container, video codec and profile, HDR format, audio
   codec and channels, and subtitle format. **Media Info** in the title's menu
@@ -239,7 +253,7 @@ reference as separate fields; use the same facts under those headings.
 <For an app: version and build, install source, device model, OS version. For the web UI: the browser. Otherwise leave empty.>
 
 ### Media and playback details
-<For playback: the file's streams and how the session was played. Otherwise leave empty.>
+<For file playback, give the file's streams and play method. For live streams, use the channel and session facts from Step 3. Otherwise leave empty.>
 
 ### Diagnostics report reference
 <SILO-… if the user sent one to Silo Diagnostics; otherwise leave empty.>
@@ -332,6 +346,9 @@ anything that slipped through, marking each change:
 
 - `SECRET_KEY`, database passwords, `DATABASE_URL`, API keys, access tokens,
   cookies, and `Authorization` headers.
+- Live source and channel names, addresses, request headers, M3U and XMLTV
+  contents, session identifiers and entire signed playback URLs. Removing
+  the query alone leaves the credential in the path.
 - Hostnames and domain names, public or private (including `.local` and LAN
   DNS names), and Tailscale names. Use placeholders that keep the kind, such
   as `[LAN-HOST-1]` or `[PUBLIC-HOST-1]`. `localhost` and Compose service
@@ -406,20 +423,23 @@ Then add the lens:
 - **Reproducibility**: "Read the draft as a Silo maintainer who has never seen
   this server and has only this text. Could you reproduce the problem? Flag a
   missing Silo build, deployment detail, client name and version, or device
-  and OS version for an app problem; missing media details or play method for
-  a playback problem; steps that start from an unstated state or skip a step;
+  and OS version for an app problem; missing file details and play method
+  for file playback or channel kind and session evidence for a live stream;
+  steps that start from an unstated state or skip a step;
   missing or unexplained expected behavior; more than one problem in one
   report; and a report aimed at the wrong repository (silo-server for the
   server and web app, silo-apple or silo-android for problems only in those
   apps, a plugin's own repository for provider behavior)."
 - **Problem and scope**: "Flag a request that describes an implementation
   instead of the user's problem and the outcome they want; a missing concrete
-  example; anything under Silo's permanent non-goals (Live TV, tuners, IPTV,
-  EPG/XMLTV guides, DVR, .strm remote-stream files); more than one request in
+  example; anything under Silo's current docs/non-goals.md (scheduled channels,
+  network tuners, admin M3U playlists and XMLTV guides are supported, DVR
+  and provider portals are excluded); more than one request in
   one issue; and claims about what Silo does today that evidence.md does not
   support."
 - **Privacy**: "Find anything in the draft that should not be public: secrets,
-  tokens, passwords, API keys, cookies, Authorization headers, connection
+  tokens, passwords, API keys, cookies, Authorization headers, Live source
+  details, playlists, guide contents, signed playback paths, connection
   strings, hostnames, domains, and IP addresses (public or private) not
   replaced by a placeholder, other than localhost and Compose service names,
   Tailscale names, email addresses, household members' usernames, and media
@@ -430,7 +450,8 @@ Then add the lens:
   Silo-Server organization, using terms the draft does not use: distinctive
   fragments of each error message, setting and feature names, and plain
   synonyms. Never put hostnames, IP addresses, usernames, email addresses,
-  media titles, or redaction placeholders in a search. Use
+  media titles, Live source or channel details, or redaction placeholders
+  in a search. Use
   `gh search issues --owner Silo-Server ...` and
   `gh search prs --owner Silo-Server ...`, or the GitHub search API. Run about
   a dozen searches at most; if search is rate-limited, list the terms you

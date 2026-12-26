@@ -3,6 +3,9 @@
 Use this when a title will not play, buffers, plays without sound or subtitles,
 stops partway through, or when the CPU is pegged during playback.
 
+For a channel, start with [Silo Live](silo-live.md). Only scheduled library
+channels play a local file. Never pass a Live URL to `ffprobe` or `curl`.
+
 ## Pin down the failure first
 
 Ask the user for:

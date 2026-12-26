@@ -68,7 +68,10 @@ section() { printf '\n===== %s =====\n' "$1"; }
 # Mask credentials that can appear in log lines. Silo already redacts known
 # secret fields before logging; this is a second net, not a guarantee.
 redact() {
+  # A Live playback URL carries a bearer grant in the path. Drop the whole
+  # suffix, including any query, for both plain and JSON-escaped slashes.
   sed -E \
+    -e 's#(/[Tt][Vv]\\?/+[Ll][Ii][Vv][Ee]\\?/+[Ss]\\?/+)[^[:space:]"]+#\1[REDACTED]#g' \
     -e 's#(postgres(ql)?|rediss?)://[^@/[:space:]]+@#\1://[REDACTED]@#g' \
     -e 's#([Bb][Ee][Aa][Rr][Ee][Rr] )[A-Za-z0-9._~+/=-]+#\1[REDACTED]#g' \
     -e 's#sa_[A-Za-z0-9_-]{8,}#sa_[REDACTED]#g' \
