@@ -1,6 +1,6 @@
 ---
 name: silo-troubleshooting
-description: Diagnose and safely fix a self-hosted Silo media server (Docker Compose, Unraid, plain Docker, native Linux / systemd, or the community Synology DSM package). Use when the user's Silo server will not start, is unhealthy, fails to scan or match media, has search or Meilisearch problems, will not play or transcode, cannot be reached remotely, has plugin or GPU problems, or needs an upgrade or rollback. Also use to draft an accurate Silo bug report or feature request. Not for developing Silo itself.
+description: Diagnose and safely fix a self-hosted Silo media server (Docker Compose, Unraid, plain Docker, native Linux / systemd, or the community Synology DSM package). Use when the user's Silo server will not start, is unhealthy, fails to scan or match media, has search or Meilisearch problems, will not play or transcode, has Silo Live (Live TV, virtual channels, HDHomeRun, M3U or XMLTV) problems, cannot be reached remotely, has plugin or GPU problems, or needs an upgrade or rollback. Also use to draft an accurate Silo bug report or feature request. Not for developing Silo itself.
 ---
 
 # Silo troubleshooting
@@ -40,7 +40,9 @@ and protect their data above everything else.
    terminal. Never chain these into a larger command.
 5. **Protect secrets.** Never print, echo, or copy into the conversation:
    `SECRET_KEY`, passwords, `DATABASE_URL`, `MEILI_MASTER_KEY`, API keys, or
-   tokens. Never ask the user to paste one into the chat. Do not run
+   tokens. Treat Live source addresses, headers, playlist and guide contents,
+   and signed playback paths as secrets too. Never fetch or probe a Live
+   stream URL. Never ask the user to paste a secret into the chat. Do not run
    `cat .env`, `docker compose config`, `docker inspect` without `--format`,
    `systemctl show` without `-p` (or `-p Environment`), `cat /proc/<pid>/environ`,
    `env` or `printenv` (on the host or inside a container), or read Unraid's
@@ -91,7 +93,8 @@ Ask, or detect from the shell, and record the answers:
   silo` only shows the tag, which is often just `latest`.
 - Single server or separate `proxy`/`transcode` nodes; GPU type if any.
 - If only some people are affected, which account and profile (by display
-  name), so you can match them in the logs instead of guessing.
+  name), so you can match them in the logs instead of guessing. For Live,
+  use profile categories and have the operator check names locally.
 - What broke, since when, and what changed just before (upgrade, reboot, new
   disk, new proxy, settings change).
 
@@ -118,7 +121,8 @@ examples that name the Jellyfin directory, use the installed path above.
 
 ### 2. Take a snapshot
 
-Choose one command for the installation. The script filters known secret
+For Silo Live, read `references/silo-live.md` before collecting logs. Choose
+one command for the installation if safe. The script filters known secret
 formats from logs. Review the output locally before sharing it.
 
 ```sh
@@ -170,6 +174,7 @@ errors in the logs.
 | Upgrading, rolling back, or "it broke after an update" | `references/upgrades-and-rollback.md` |
 | Media missing, wrong matches, no artwork, scans do nothing | `references/libraries-and-scanning.md` |
 | Search results missing, stale, or slow; Search status warnings; Meilisearch not connecting or its index not building | `references/search-and-meilisearch.md` |
+| Silo Live or Live TV missing, virtual channels, tuner or IPTV playlist, M3U import, XMLTV/EPG listings, channel access, stream limits, stalls or rewind | `references/silo-live.md` |
 | Will not play, buffers, no GPU transcoding, HDR looks grey, node problems, chapter previews missing | `references/playback-and-transcoding.md` |
 | Works on LAN but not remotely; reverse proxy; live updates or WebSockets fail; apps cannot connect; Jellyfin clients | `references/networking-and-remote-access.md` |
 | Plugin errors, TVDB/markers/watch-sync/overlay network problems | `references/plugins.md` |
@@ -252,9 +257,9 @@ requests, then draft a report and have it reviewed with
 
 ## Out of scope
 
-- Live TV, tuners, IPTV, EPG/XMLTV, DVR, and `.strm` remote-stream files are
-  not supported by Silo and will not be. Say so plainly; do not build
-  workarounds.
+- For DVR, offline live downloads, provider portals, `.strm` files and other
+  excluded TV features, follow the scope in `references/silo-live.md`.
+  Explain the limit and skip workarounds.
 - Audiobooks, ebooks, podcasts, and Audiobookshelf compatibility are beta
   features. Help where you can, but expect rough edges.
 - Changing Silo's source code. This skill is for operating a server.

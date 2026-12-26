@@ -70,6 +70,11 @@ Silo isn't using hardware transcoding on my Intel NUC. Help me figure out why.
 
 ```text
 https://github.com/Silo-Server/silo-troubleshooting-skill
+My HDHomeRun channels aren't showing up in Silo Live. Help me figure out why.
+```
+
+```text
+https://github.com/Silo-Server/silo-troubleshooting-skill
 Silo runs on Unraid and search stopped finding new shows. Help me figure out what's wrong.
 ```
 
@@ -131,6 +136,8 @@ and fixing their Silo server. Load it like this:
 - Search problems, including checking that the optional Meilisearch engine
   is connected and that its index builds
 - Playback failures, buffering, hardware transcoding (Intel, AMD, NVIDIA)
+- Silo Live (Live TV), including scheduled library channels,
+  HDHomeRun-compatible network tuners, admin M3U playlists, and XMLTV guides
 - Missing chapter preview images
 - Reverse proxies, remote access, apps that cannot connect, Jellyfin clients
 - Plugin errors
@@ -209,8 +216,10 @@ it changes anything.
 - Generate a new `SECRET_KEY` for an existing install, hand-edit the
   database, or delete migration files.
 - File issues, comment, or post anywhere on your behalf.
-- Help with Live TV, IPTV, DVR, or `.strm` remote streams. Silo does not
-  support those.
+- Help with DVR recordings, offline live downloads, provider portals such as
+  Xtream, `.strm` files, client or plugin channel sources, bundled channels,
+  Silo-hosted guide data or logos, or Live TV on the Jellyfin API. See Silo's
+  [non-goals](https://github.com/Silo-Server/silo-server/blob/main/docs/non-goals.md).
 
 ## Privacy
 
@@ -219,6 +228,12 @@ other agent session. That includes log lines, file and folder names, and
 hostnames. The snapshot script masks credentials in logs, but it cannot catch
 everything. Don't use the agent on a server whose data you are not allowed to
 share with your AI provider.
+
+For Silo Live, keep source addresses, playlist and guide contents, request
+headers, and signed playback URLs out of shared output and agent prompts. A
+signed live playback URL puts a credential in the path itself. The snapshot
+script masks ordinary `/api/v2/tv/live/s/` log paths, and you should still
+check the output before sharing it.
 
 When you share output with other people (GitHub issues, Discord), check it for
 hostnames, IP addresses, email addresses, and media names first.
