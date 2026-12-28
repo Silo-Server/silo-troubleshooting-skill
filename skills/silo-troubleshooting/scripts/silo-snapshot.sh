@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Read-only snapshot of a Silo deployment for troubleshooting.
 #
-# It never changes anything: no restarts, no writes, no database changes.
+# No restarts, no database changes. Silo's readiness check, which it calls,
+# writes and removes a small test file in artwork storage.
 # It never prints SECRET_KEY, passwords, or the process/container environment.
 #
 # Usage:
@@ -75,6 +76,7 @@ redact() {
     -e 's#(postgres(ql)?|rediss?)://[^@/[:space:]]+@#\1://[REDACTED]@#g' \
     -e 's#([Bb][Ee][Aa][Rr][Ee][Rr] )[A-Za-z0-9._~+/=-]+#\1[REDACTED]#g' \
     -e 's#sa_[A-Za-z0-9_-]{8,}#sa_[REDACTED]#g' \
+    -e 's#snk1_[A-Za-z0-9_-]+#snk1_[REDACTED]#g' \
     -e 's#([A-Za-z_-]*([Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Mm][Aa][Ss][Tt][Ee][Rr]_?[Kk][Ee][Yy])[A-Za-z_-]*=)("?)[^[:space:]",&]+#\1\3[REDACTED]#g' \
     -e 's#([A-Za-z_-]*([Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Mm][Aa][Ss][Tt][Ee][Rr]_?[Kk][Ee][Yy])[A-Za-z_-]*"[[:space:]]*:[[:space:]]*")[^"]+#\1[REDACTED]#g'
 }
@@ -473,7 +475,7 @@ if [ "$mode" = native ]; then
     *) echo "Check the configured search provider in Silo; skipping the default local probe" ;;
   esac
 elif [ -z "$meili" ]; then
-  echo "no Meilisearch container found (Silo uses PostgreSQL search unless it points at a Meilisearch elsewhere)"
+  echo "no separate Meilisearch container found (it can also run inside the Silo container; see Admin > Server > Search)"
 else
   meili_name="$(docker inspect --format '{{.Name}}' "$meili" 2>/dev/null | sed 's#^/##')"
   docker inspect --format 'container={{.Name}} image={{.Config.Image}} state={{.State.Status}} restarts={{.RestartCount}} exit_code={{.State.ExitCode}} started={{.State.StartedAt}}' "$meili" | sed 's#container=/#container=#'
@@ -487,7 +489,7 @@ else
   echo "warnings and errors, last $since:"
   docker logs --since "$since" "$meili" 2>&1 | grep -E 'WARN|ERROR|required|incompatible' | tail -n 15 | redact
 fi
-echo "(Silo's own view: Admin > Settings > Library & Metadata > Search status)"
+echo "(Silo's own view: Admin > Server > Search > Search status)"
 
 if [ "$mode" != native ]; then
   section "Inside the Silo container"
@@ -529,7 +531,7 @@ else
       fi
     fi
   else
-    echo "  No MEDIA_ROOT found; verify the host paths in Admin > Libraries."
+    echo "  No MEDIA_ROOT found; verify the host paths in Admin > Libraries > Libraries."
   fi
   if [ "$dsm" = true ] && [ -d "$dsm_root/shares" ]; then
     echo "DSM package share links ($dsm_root/shares):"

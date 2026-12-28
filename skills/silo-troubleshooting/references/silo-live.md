@@ -65,7 +65,7 @@ channel that fails to play.
    channel itself is on. Newly imported channels default to off. Check
    whether the source enables all new channels or follows selected groups.
    A source group filters the lineup. It grants no access by itself.
-5. In **Admin > Users**, open the account's **Profiles** tab. From the
+5. In **Admin > Users > Users**, open the account's **Profiles** tab. From the
    profile menu choose **Live access > Check access** for that channel.
    In restricted mode a non-admin needs an allowance through the access
    group, account or profile. If the account allows zero standard and zero
@@ -101,7 +101,7 @@ use **Admin > Insights > Activity** or **Playback > History** (`origin: tv`) and
 
 ## A tuner, playlist or guide fails to refresh
 
-In **Admin > Live > Sources** (`/admin/tv/sources`), open **Channels** or
+In **Admin > Live > Sources** (`/admin/live/sources`), open **Channels** or
 **Guides**, then the source's **Status**. Compare `last_refresh_at` (attempt)
 with `last_success_at` (applied). Check the interval, `next_retry_at` and
 the last job result. An interval of zero disables periodic refresh.
@@ -120,9 +120,13 @@ the last job result. An interval of zero disables periodic refresh.
 Playlist and guide addresses can use HTTP or HTTPS. Private destinations
 require the source's `allow_private` permission, which extends to other
 private hosts reached through redirects and DNS. Never enable it as a
-blanket fix. Tuners stay on their configured device. Loopback, link-local,
-metadata and the server's own addresses remain blocked. The checks also
-apply to nested requests such as HLS segments and keys.
+blanket fix. Tuners stay on their configured device. Loopback, link-local and
+metadata addresses are always blocked. So are the server's own addresses,
+except (in recent builds) the exact host and port configured for a manual
+tuner, or for a playlist or guide URL with `allow_private`. Use the server's
+LAN address with an explicit port that Silo, a database, a cache or Meilisearch
+does not reserve; `localhost` never works. The checks also apply to nested
+requests such as HLS segments and keys.
 
 **Channels play but listings are missing or wrong.** Check the XMLTV
 source separately, including current and upcoming coverage and the viewer's
