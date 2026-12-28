@@ -17,7 +17,7 @@ and [advanced Compose file](https://github.com/Silo-Server/silo-server/blob/main
   `ENABLE_MEILISEARCH=true` starts it inside the Silo container at
   `http://127.0.0.1:7700` by default. The image manages the version and stores
   data under `/config/meilisearch`. Check for environment overrides before
-  changing **Admin > Settings > Library & Metadata > Search**.
+  changing **Admin > Server > Search**.
 - The advanced Compose file defines a separate `meilisearch` service under
   the `search` profile. It pins the image unless `MEILISEARCH_IMAGE` overrides
   it. It needs `MEILI_MASTER_KEY`, stores data in
@@ -28,7 +28,7 @@ and [advanced Compose file](https://github.com/Silo-Server/silo-server/blob/main
   Index"), runs at startup and every minute. It builds the index when it is
   missing or out of date, then applies catalog changes from a queue of change
   events. A second task, `rebuild_catalog_search_index`, only runs when an
-  admin starts it. Neither appears in the **Admin > Scheduled Tasks** list;
+  admin starts it. Neither appears in the **Admin > Server > Scheduled Tasks** list;
   open them from the links at the bottom of the Search status panel, or at
   `/admin/tasks/sync_catalog_search_index` and
   `/admin/tasks/rebuild_catalog_search_index` in the web app.
@@ -38,8 +38,8 @@ and [advanced Compose file](https://github.com/Silo-Server/silo-server/blob/main
 
 ## Read the search status first
 
-In the web app: **Admin > Settings > Library & Metadata**, open **Search
-status** at the bottom of the Search section. Or, with an admin API key (see
+In the web app: **Admin > Server > Search**, open **Advanced**, then
+**Search status**. Or, with an admin API key (see
 `SKILL.md`):
 
 ```sh

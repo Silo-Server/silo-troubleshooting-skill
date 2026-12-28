@@ -36,13 +36,14 @@ failure; find the line with a fatal message.
 |---|---|---|
 | Compose: `required variable SECRET_KEY is missing a value` or `required variable MEDIA_ROOT is missing a value` | `.env` lacks the variable, or Compose is run from the wrong directory | Run from the directory with `.env`. New install: add the value. Existing install: put back the original `SECRET_KEY` from the user's records. |
 | `Bind for 0.0.0.0:8096 failed: port is already allocated` (or 8090, 13378) | Another program (often Jellyfin) uses the port | Change the published host port (`PORT`, `JF_PORT`, or `ABS_PORT`) or remove an unused mapping. Docker reserves these ports before Silo starts. |
-| `bootstrap: DATABASE_URL is required (set in .env or environment)` | No database URL (Unraid, custom Compose, native binary) | Set it. Compose sets it for the bundled database. |
+| `bootstrap: DATABASE_URL is required (set in .env or environment)` | No database URL (Unraid, custom Compose, native binary) | Set it for a separate database or a native install. The Docker image sets it by itself for the bundled database. |
 | `bootstrap: SECRET_KEY is required (>=32 chars); generate one with: openssl rand -base64 48` | Key missing or shorter than 32 characters | New install: generate one. **Existing install: restore the original key. Never generate a new one.** |
 | `loading settings: decrypt setting "...": secret: authenticate ciphertext: ...` | `SECRET_KEY` does not match this database (key changed, or a database backup restored with a different key) | Put back the key this database was created with. Never delete or rename the setting rows. |
 | `database pool: ...` | Wrong host, socket path, password, or database name; PostgreSQL not ready | See "Check the database URL safely" and "Unix-socket PostgreSQL" below, then the PostgreSQL logs. |
-| `failed to run migrations: ...` | A migration failed or timed out | See "Migration failures". Do not keep restarting. |
+| `failed to run migrations: ... the backup before database migrations ... so the migrations did not run` | Silo could not back up the database before an upgrade, so it stopped without migrating | Fix the cause named in the message. See "Silo's own backups" in `upgrades-and-rollback.md`. |
+| Any other `failed to run migrations: ...` | A migration failed or timed out | See "Migration failures". Do not keep restarting. |
 | `log stream hub start: ...` (often `connection refused`) | The log stream could not start | If the error names Redis, check the configured service. An explicit `REDIS_URL` or `REDIS_URL_FILE` takes precedence over the bundle switch. Native Silo can also use saved Redis settings. |
-| `redis is required for this mode` | `REDIS_URL` missing or malformed on a proxy/transcode node | Fix `REDIS_URL`. |
+| `MODE=proxy needs SILO_CORE_URL and SILO_NODE_KEY ...`, `SILO_CORE_URL is required: ...` or `SILO_NODE_KEY is required: ...` | A proxy or transcode node lacks the main server's URL or its own key | Set both on the node. See "Proxy and transcode nodes" in `playback-and-transcoding.md`. |
 | `invalid SILO_TRUSTED_PROXIES: ...` | Malformed CIDR list in the environment | Fix or remove the variable. |
 | `preload enabled plugins: ...` | An enabled plugin could not be loaded | See `plugins.md`. |
 
@@ -108,12 +109,15 @@ standard Docker and community DSM installations default to 8090.
 
 ```sh
 curl -fsS http://localhost:8090/api/v1/health   # process is up
-curl -fsS http://localhost:8090/api/v1/ready    # plus PostgreSQL (and S3 if configured)
+curl -sS -w '\nHTTP %{http_code}\n' http://localhost:8090/api/v1/ready   # plus PostgreSQL (and S3 if configured)
 ```
 
-- `ready` returns 503 only when PostgreSQL is unreachable.
+- `ready` returns 503 with `"status":"error"` when PostgreSQL is unreachable,
+  or `"status":"shutting_down"` while Silo is stopping.
 - `ready` returns 200 with `"status":"degraded"` when artwork or S3 storage
   fails its probe. The server works, but images may be missing.
+- `ready` writes a small test file to local artwork storage. If that disk may
+  be unmounted, check the mount first.
 - The Docker healthcheck calls `/api/v1/health` inside the container on port
   8080.
 
@@ -130,14 +134,15 @@ curl -fsS http://localhost:8090/api/v1/ready    # plus PostgreSQL (and S3 if con
 - Data-integrity migrations can refuse to apply when they find orphaned rows,
   and roll themselves back. The error names the table. Stop and help the user
   report it (see `bug-reports-and-feature-requests.md`). Do not delete rows to get past it.
-- To list applied migrations when no migration is running:
+- To list the latest applied migrations, run this query the way "PostgreSQL
+  checks" below shows for the installation:
 
-  ```sh
-  docker compose run --rm --no-deps silo --migrate-status
+  ```sql
+  select version_id, tstamp from public.goose_db_version where is_applied and version_id > 0 order by id desc limit 10;
   ```
 
-  This only lists migrations on an installed database, but it waits behind a
-  running migration's lock, so do not use it during an upgrade.
+  Do not use `--migrate-status` instead. It can write migration records, and
+  passing it to `docker compose run silo` starts a second Silo.
 
 ## PostgreSQL checks
 
@@ -169,7 +174,8 @@ logged by name on every Silo start until PostgreSQL restarts. That warning is
 harmless. The fix, during a quiet window, is a change that needs approval:
 
 ```sh
-docker compose restart postgres silo
+docker compose restart postgres silo   # separate services
+docker compose restart silo            # bundled PostgreSQL
 ```
 
 For an external or managed database, set `POSTGRES_TUNE=off`.
@@ -197,7 +203,7 @@ so pick a quiet moment.
 - `recorded storage location no longer matches this process` or
   `private storage identity mismatch: ...` means the bucket, endpoint, or path
   was edited on an existing install. Put the old values back. Moving storage
-  happens through **Admin > Settings > Storage & Database**.
+  happens through **Admin > Server > Storage**.
 
 ## Container resources
 

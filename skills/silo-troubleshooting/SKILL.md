@@ -39,11 +39,11 @@ and protect their data above everything else.
    the exact command, explain it, and let the user run it in their own
    terminal. Never chain these into a larger command.
 5. **Protect secrets.** Never print, echo, or copy into the conversation:
-   `SECRET_KEY`, passwords, `DATABASE_URL`, `MEILI_MASTER_KEY`, API keys, or
+   `SECRET_KEY`, passwords, `DATABASE_URL`, `MEILI_MASTER_KEY`, node keys, API keys, or
    tokens. Treat Live source addresses, headers, playlist and guide contents,
    and signed playback paths as secrets too. Never fetch or probe a Live
    stream URL. Never ask the user to paste a secret into the chat. Do not run
-   `cat .env`, `docker compose config`, `docker inspect` without `--format`,
+   `cat .env`, `docker compose config` without `--quiet`, `docker inspect` without `--format`,
    `systemctl show` without `-p` (or `-p Environment`), `cat /proc/<pid>/environ`,
    `env` or `printenv` (on the host or inside a container), or read Unraid's
    container templates (`/boot/config/plugins/dockerMan/templates-user/*.xml`, which
@@ -116,14 +116,17 @@ host port is `8090` (`8080` on a raw native binary when `PORT` is unset);
 Compose maps `8090` to container port `8080`. FFmpeg in current Silo images is
 on `PATH` under `/opt/silo-ffmpeg/bin/`
 (`/usr/lib/jellyfin-ffmpeg/` on older images, and
-`/var/packages/silo/target/ffmpeg/bin/` on Synology DSM). In older
-examples that name the Jellyfin directory, use the installed path above.
+`/var/packages/silo/target/ffmpeg/bin/` on Synology DSM). Use the
+full path if plain `ffprobe` is not found.
 
 ### 2. Take a snapshot
 
 For Silo Live, read `references/silo-live.md` before collecting logs. Choose
 one command for the installation if safe. The script filters known secret
 formats from logs. Review the output locally before sharing it.
+It also calls `/api/v1/ready`, which writes and removes a small test file in
+Silo's artwork storage and creates that folder if it is missing. If that disk
+may be unmounted, check the mount before running the script.
 
 ```sh
 bash <skill-dir>/scripts/silo-snapshot.sh                          # from the Compose directory
@@ -192,19 +195,22 @@ failure in the logs.
   mounts → settings → clients → network.
 - Prefer the admin web UI when the server is up. It is safer and easier for
   the user than raw API calls:
-  - **Admin > Logs**: searchable server logs with filters for level,
-    component, and playback session. Raise the log level under **Admin >
-    Settings > General**; it applies without a restart. Put it back afterwards.
-  - **Admin > Nodes**: node health, GPU and acceleration status, scratch disk.
-  - **Admin > Activity** and **Admin > Playback History**: how each stream was
-    played and where.
-  - **Admin > Scheduled Tasks**: background jobs, their history, and a run
-    button.
-  - **Admin > Plugins**, **Admin > Libraries**, **Admin > Diagnostics**
-    (reports sent from the Silo apps).
+  - **Admin > Logs > Server Log**: searchable server logs with filters for
+    level, component, and playback session. Raise the log level under **Admin >
+    Logs > Settings**; it applies without a restart. Put it back afterwards.
+  - **Admin > Playback > Nodes**: node health, GPU and acceleration status,
+    scratch disk.
+  - **Admin > Insights > Activity** and **Admin > Playback > History**: how
+    each stream was played and where.
+  - **Admin > Server > Scheduled Tasks**: background jobs, their history, and
+    a run button.
+  - **Admin > Server > Backups**: Silo's own backups and whether they succeed.
+  - **Admin > Integrations > Plugins**, **Admin > Libraries > Libraries**,
+    **Admin > Logs > Client Diagnostics** (reports sent from the Silo apps).
+  - On older builds, use the admin search to find moved pages.
   - A restart banner appears when a changed setting needs a restart.
 - The admin API is available for scripting with an API key from an admin
-  account (**Admin > API Keys**). Your shell does not see variables the user
+  account (**Admin > Sign-in & Security > API Keys**). Your shell does not see variables the user
   exports in their own terminal, so have the user store the key in a file
   themselves:
 

@@ -16,11 +16,14 @@ autoscan sources) stops working.
   they are missing and available in the official catalog. Auto-updates also
   run at startup.
 - Installed plugins are cached under `/var/lib/silo/plugins` in the container
-  (`SILO_PLUGIN_CACHE_DIR`; `/opt/silo/plugins` on the host with Compose).
+  with advanced Compose, or `/config/silo/plugins` with the default
+  single-container file (`SILO_PLUGIN_CACHE_DIR`). On the host these are
+  `/opt/silo/plugins` and `/opt/silo/config/silo/plugins` unless
+  `SILO_DATA_ROOT` is set.
 
 ## Where to look
 
-- **Admin > Plugins**: install state, enabled switch, configuration, and
+- **Admin > Integrations > Plugins**: install state, enabled switch, configuration, and
   restart.
 - Logs:
 
@@ -38,7 +41,7 @@ autoscan sources) stops working.
 
 ## Safe fixes, in order
 
-1. Restart the plugin from **Admin > Plugins** (or
+1. Restart the plugin from **Admin > Integrations > Plugins** (or
    `POST /api/v2/admin/plugins/installations/{id}/restart`).
 2. Check the plugin's settings. API keys for third-party services (TVDB,
    Trakt, MDBList, and so on) are the usual cause.
@@ -52,8 +55,8 @@ so the usual causes are on the host:
 
 - The disk holding the plugin cache is full (`df -h`).
 - The cache directory is not writable, or mounted read-only
-  (`/opt/silo/plugins` with Compose, `/mnt/user/appdata/silo/plugins` on
-  Unraid).
+  (see "How plugins run" for the path). On Unraid, check the host path mapped
+  in the template.
 
 With Silo stopped, moving the plugin cache directory aside (renaming it, not
 deleting it) is reversible, and Silo rebuilds it at the next start. Moving

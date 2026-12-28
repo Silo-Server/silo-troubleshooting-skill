@@ -140,7 +140,7 @@ Collect for every bug:
 - What the user expected, and why: Silo's documentation, a setting's
   description, or how an earlier build behaved.
 - Raw log lines around the failure, including the lines just before the first
-  error: **Admin > Logs** filtered by component or playback session, or
+  error: **Admin > Logs > Server Log** filtered by component or playback session, or
   `docker compose logs --since <time> silo`. For Live, follow the privacy
   rules in `silo-live.md` before reading any logs.
 
@@ -160,9 +160,9 @@ File playback problems, including scheduled library channels, also need:
   `playback-and-transcoding.md`) gives the same, trimmed to those fields.
 - How it was played: direct play, remux, direct stream, or transcode, with the
   source and delivered formats and the encoder, from the session in **Admin >
-  Activity** (while it plays) or **Admin > Playback History**.
-- The acceleration status from **Admin > Settings > Playback > Hardware
-  acceleration** and **Admin > Nodes**, when it transcoded.
+  Insights > Activity** (while it plays) or **Admin > Playback > History**.
+- The acceleration status from **Admin > Playback > Settings > Hardware
+  acceleration** and **Admin > Playback > Nodes**, when it transcoded.
 
 Problems in an app also need:
 
@@ -507,7 +507,7 @@ problem. The Mac app has no diagnostics. The user picks where the report goes:
   profile, server address, and playback session IDs, and deletes reports
   within 30 days.
 - **My Silo Server** (Android TV: **This Silo server**): the report stays on
-  the user's server. Admins see it under **Admin > Diagnostics**, which needs
+  the user's server. Admins see it under **Admin > Logs > Client Diagnostics**, which needs
   **Client uploads** turned on there. Mention in the draft that one is
   available rather than attaching it.
 

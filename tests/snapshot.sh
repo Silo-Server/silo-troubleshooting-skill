@@ -14,6 +14,7 @@ echo 'ERROR from-package' > dsm/var/logs/postgresql.log
 echo 'package-log' > dsm/var/logs/silo.log
 cat >> dsm/var/logs/silo.log <<'LOG'
 level=WARN msg="GET /api/v2/tv/live/s/fixture-grant.one/master.m3u8 503"
+level=WARN msg="failed" key=snk1_3_fixture-node-key
 {"level":"ERROR","msg":"failed","path":"\/api\/v2\/tv\/live\/s\/fixture-grant.two\/e\/1\/seg_1.ts","status":410}
 LOG
 printf 'PORT=18095\nDATABASE_URL=postgres://silo@/silo?host=%s/dsm/var/run\n' "$tmp" > dsm/var/.env
@@ -83,6 +84,7 @@ check absent '(running)'
 check contains 'localhost:18095/api/v1/ready'
 check contains 'package-log'
 check absent 'fixture-grant'
+check absent 'fixture-node-key'
 check contains 'GET /api/v2/tv/live/s/[REDACTED] 503'
 check contains '[REDACTED]","status":410'
 check contains 'target/ffmpeg/bin/ffmpeg'

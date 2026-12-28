@@ -41,7 +41,7 @@ or descriptions.
      directories private and preserve the existing DSM ACLs.
 
 2. **Does the library point at the path Silo sees?** Compare the folder shown
-   in **Admin > Libraries** with the path you just listed. In Docker, a host
+   in **Admin > Libraries > Libraries** with the path you just listed. In Docker, a host
    path (`/srv/media/...`) in a library record will never resolve inside the
    container; on native Linux or Synology DSM, a container path (`/mnt/media`)
    will not exist unless mounted there. Existing installations must keep the
@@ -66,7 +66,7 @@ or descriptions.
    docker compose exec silo sh -c 'd=/mnt/media/Movies/Some\ Movie; while [ "$d" != / ]; do ls -a "$d" | grep -E "^\.(nomedia|ignore|siloignore)$" && echo "  in $d"; d=$(dirname "$d"); done'
    ```
 
-5. **Did the scan run and what did it log?** Read **Admin > Logs** filtered to
+5. **Did the scan run and what did it log?** Read **Admin > Logs > Server Log** filtered to
    component `scanner`, or the container logs:
 
    ```sh
@@ -94,7 +94,7 @@ or descriptions.
 Probe a suspect file:
 
 ```sh
-docker compose exec silo /usr/lib/jellyfin-ffmpeg/ffprobe -v error -show_format -show_streams "/mnt/media/Movies/Film (2020)/Film (2020).mkv" | head -40
+docker compose exec silo ffprobe -v error -show_format -show_streams "/mnt/media/Movies/Film (2020)/Film (2020).mkv" | head -40
 ```
 
 ## Wrong or missing metadata
@@ -104,8 +104,8 @@ docker compose exec silo /usr/lib/jellyfin-ffmpeg/ffprobe -v error -show_format 
   `silo.tvdb`, and `silo.theintrodb` automatically at startup if they are
   missing and available in the official catalog. Local `.nfo` files are read
   without a plugin.
-- Check **Admin > Plugins** for the provider's state and configuration. Check
-  **Admin > Settings > Subtitles & Metadata** for provider order and keys.
+- Check provider state, configuration and keys under **Admin > Integrations >
+  Plugins**, and provider order in each library's editor.
 - `tmdb: rate limited after N retries` or `tmdb: server error ...` in the logs
   means TMDB itself refused or failed. Wait and retry; changing Silo settings
   will not help.
@@ -116,8 +116,8 @@ docker compose exec silo /usr/lib/jellyfin-ffmpeg/ffprobe -v error -show_format 
 
 ## Triggering scans
 
-- UI: **Admin > Libraries** (scan one library or all). Autoscan sources for
-  Sonarr/Radarr live on a tab of the same page.
+- UI: **Admin > Libraries > Libraries** (scan one library or all). Autoscan
+  sources for Sonarr/Radarr are under **Admin > Autoscan > Sources**.
 - API (admin token): `POST /api/v2/scan` with an optional `library_id`, and
   `POST /api/v2/scan/cancel` with `library_id`. Do not blindly retry these if a
   reply is lost; check the scan status first.
